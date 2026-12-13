@@ -485,8 +485,9 @@ sub fix_affected_blocks
 }
 
 #####################################################
-# RFC3339 timestamp -> nanosecond epoch. Fallback for the zero-scrub
-# listing when the CLI ignores -epoch ns and renders time as
+# RFC3339 timestamp -> nanosecond epoch. The primary path for the
+# zero-scrub listing: the installed influx CLI rejects -epoch outright and
+# renders time as
 # 2026-12-13T22:29:00Z. Assumes UTC (the Z suffix); a timestamp with an
 # explicit offset is not produced by influx, so it is not handled.
 #####################################################
@@ -516,25 +517,24 @@ sub scrub_zeros
 	my ($measurement, $uuid, $log) = ( $p{measurement}, $p{uuid}, $p{log} );
 	my $minutes = fix_lookback_minutes();
 
-	# The zero points within the lookback window. The SELECT goes out with
-	# -epoch ns so the time column arrives as a nanosecond epoch: the influx
-	# CLI renders time as RFC3339 by default, which the epoch extraction
-	# below would silently match nothing of. -format csv is set globally in
-	# influx_execute; this query adds its own -epoch. (influx_execute builds
-	# its own arg list, so the flag is appended to the SQL-carrying call
-	# through the s4linflux pass-through below.)
+	# The zero points within the lookback window. The time column arrives as
+	# RFC3339 - the installed influx CLI rejects "-epoch" outright (live
+	# finding: "flag provided but not defined"), so the extraction below
+	# converts via the RFC3339 fallback instead of requesting epochs. The
+	# _rfc3339_to_ns helper and the rows-without-timestamps WARN keep the
+	# scrub from ever being a silent no-op.
 	my $sql = sprintf(
 		q{SELECT time, "Default" FROM "%s" WHERE "uuid"='%s' AND "Default" = 0 AND time > now() - %dm},
 		influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $minutes );
-	my ($out, $err) = influx_execute( $sql, [ '-epoch', 'ns' ] );
+	my ($out, $err) = influx_execute( $sql );
 	if( defined $err ) {
 		$log->WARN("VarFix '$measurement': could not list the zero points - nothing deleted this cycle ($err)") if( $log );
 		return 0;
 	}
 
-	# Extract the epochs. With -epoch ns the time column arrives as a
-	# nanosecond epoch; an RFC3339 fallback covers a CLI that ignores the
-	# flag. A WARN when rows exist but no epoch could be extracted: without
+	# Extract the epochs. The time column arrives as RFC3339; the conversion
+	# below turns each into a nanosecond epoch for the DELETE. A WARN when
+	# rows exist but no epoch could be extracted: without
 	# it, "scrub did nothing" and "no zeros exist" would be indistinguishable
 	# - the exact silent no-op this function must never be.
 	my @epochs;
