@@ -367,11 +367,16 @@ sub analyse_blocks
 #####################################################
 # Phase 3: the fix. Writes the true value of every AFFECTED block into
 # the SAME series the grabber writes into - the dry-run lines of Phase 2
-# are the executable specification, and this executes them.
+# are the executable specification, and this executes them. Always on:
+# the plugin's sole purpose is this correction, and a switch that had to
+# be flipped by hand was a deployment hurdle without a use case (the fix
+# only acts on blocks whose DB value is a stale zero - healthy blocks are
+# never touched, so there is nothing a user could turn off safely that
+# the analysis does not already leave alone).
 #
-# Gated by fix_enabled(): config/plugins/stats4loxvarfix/fix.json with
-# "enabled": true. The file missing or false means DRY-RUN, nothing is
-# written - the fail-safe default of the whole phase concept.
+# Optional tuning via config/plugins/stats4loxvarfix/fix.json - the file
+# is OPTIONAL, every key has a default:
+#   lookback_minutes   how far the zero scrub reaches (default 30)
 #
 # Failure handling: a failed write does not end the world - the next cycle
 # tries again. But a block that fails repeatedly would hammer the database
@@ -384,28 +389,6 @@ my %write_failures;      # uuid => consecutive failed writes
 my %write_suspended;     # uuid => epoch until which the block sits out
 use constant MAX_WRITE_FAILURES => 5;
 use constant WRITE_SUSPEND_SECS  => 600;
-
-sub fix_enabled
-{
-	my $file = "$LoxBerry::System::lbpconfigdir/fix.json";
-	return 0 if( !-f $file );
-	my $raw = eval {
-		open( my $fh, '<', $file ) or die "$!\n";
-		local $/;
-		my $s = <$fh>;
-		close $fh;
-		$s;
-	};
-	return 0 if( $@ or !defined $raw );
-	my $cfg = eval { JSON::decode_json( $raw ) };
-	return 0 if( ref($cfg) ne 'HASH' );
-	my $e = $cfg->{enabled};
-	# Accept the JSON boolean (decode_json gives a JSON::PP::Boolean for
-	# true/false) and the string forms - both "true" and true mean on.
-	return 0 if( !defined $e );
-	return 1 if( ref($e) and ref($e) eq 'JSON::PP::Boolean' and $e );
-	return ( $e =~ /^true$/i ) ? 1 : 0;
-}
 
 # How far back the zero scrubbing reaches, from fix.json ("lookback_minutes",
 # optional, default 30). The cycle's own zero is always covered; a larger

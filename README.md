@@ -105,41 +105,36 @@ cycles, so nothing but history is lost. When the cadence returns to five
 minutes after the analysis phase, growth drops back to ~8 MB a month and
 the cap holds roughly three weeks of history. (The one-minute observation cadence was a temporary measure while the fix was being verified; the revert to five minutes is done.)
 
-## Activating the fix (Phase 3)
+## The fix (Phase 3)
 
-Nothing is written until you say so. To switch the fix on, create
+Always on, no switch needed: as soon as the plugin runs, every affected
+block gets its true value written once per cycle as the most recent point
+of the same series the grabber writes into - and the grabber's zero points
+are **deleted**, within the lookback window (see below). That matters for
+every aggregation: a mean over a window holding both the grabber's 0 and
+the true value would be garbage, so the zeros do not just get covered, they
+are removed. InfluxQL cannot delete by field value, so the zeros are found
+by timestamp first, then deleted as ranges over truly contiguous runs -
+never touching the true values next to them.
 
-```
-/opt/loxberry/config/plugins/stats4loxvarfix/fix.json
-```
-
-with the content
+**Optional tuning** via `config/plugins/stats4loxvarfix/fix.json` - the
+file is optional and every key has a default:
 
 ```json
-{ "enabled": true }
+{ "lookback_minutes": 20160 }
 ```
-
-The file is checked every cycle - no daemon restart needed to activate or
-deactivate; delete the file (or set `false`) to go back to dry-run. While
-active, every affected block gets its true value written once per cycle as
-the most recent point of the same series the grabber writes into - and the
-grabber's zero points are **deleted**, within the lookback window (see
-below). That matters for every aggregation: a mean over a window holding
-both the grabber's 0 and the true value would be garbage, so the zeros do
-not just get covered, they are removed. InfluxQL cannot delete by field
-value, so the zeros are found by timestamp first and deleted one by one -
-point-exact, never touching the true values next to them.
 
 **Lookback:** the scrubbing reaches 30 minutes back per cycle. That covers
 every zero the grabber could have written since the last correction, even
-across a daemon restart - and that is all it needs in steady state. (The
-key `lookback_minutes` in `fix.json` can widen the span once, to drain a
-zero window that accumulated before the fix was activated - e. g.
-`20160` for 14 days - and should be removed again afterwards. Not needed
-on a fresh activation.) When the upstream grabber is fixed,
-the blocks turn `healthy` and the fix writes and deletes nothing by itself
-- it stays installed as a tripwire.
+across a daemon restart - and that is all it needs in steady state. The key
+`lookback_minutes` can widen the span once, to drain a zero window that
+accumulated before the fix was activated - e. g. `20160` for 14 days - and
+should be removed again afterwards; not needed on a fresh activation. When
+the upstream grabber is fixed, the blocks turn `healthy` and the fix writes
+and deletes nothing by itself - it stays installed as a tripwire.
 
 ## Status
 
-Version 0.3.0, phases 1-3 implemented: analysis, dry run, fix.
+Version 0.4.0, phases 1-3 implemented and always-on: analysis, fix with
+zero scrubbing. No dry-run switch - the dry run was the development phase;
+its log level (DEBUG) remains available when needed.

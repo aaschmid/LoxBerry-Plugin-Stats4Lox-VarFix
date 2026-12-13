@@ -148,10 +148,10 @@ sub run_analysis
 
 	my ($counters, $rows) = VarFix::analyse_blocks( log => $log, blocks => \@vars );
 
-	# Phase 3: execute the dry-run lines when the user has switched it on.
-	# fix_enabled() is the ONLY gate - its config file missing or false means
-	# dry-run, no matter what.
-	my $fixing = VarFix::fix_enabled();
+	# The fix is always on: it only acts on blocks whose database value is a
+	# stale zero (healthy and trulyzero are never touched), so there is no
+	# state a user could turn off that the analysis does not already leave
+	# alone. Optional tuning (lookback_minutes) lives in fix.json.
 
 	# Summary line a user can scan for: the run in one sentence. All counters
 	# are listed so they sum to the total - a missing case (nodata) made the
@@ -162,13 +162,8 @@ sub run_analysis
 		$counters->{trulyzero}, $counters->{nodata}, $counters->{unreachable}, $counters->{skipped} );
 
 	if( $counters->{affected} ) {
-		if( $fixing ) {
-			my ( $written, $scrubbed ) = VarFix::fix_affected_blocks( rows => $rows, log => $log );
-			LOGINF "Phase note: FIX active - $written of $counters->{affected} affected blocks corrected, $scrubbed zero point(s) deleted. The grabber still writes 0 every cycle; this daemon overwrites it with the true value AND removes the zero points, so means and windows stay clean.";
-		}
-		else {
-			LOGINF "Phase note: DRY-RUN (Phase 2). The exact line protocol a write would put is logged per affected block above - still nothing is written. To activate the fix: config/plugins/stats4loxvarfix/fix.json with { \"enabled\": true }.";
-		}
+		my ( $written, $scrubbed ) = VarFix::fix_affected_blocks( rows => $rows, log => $log );
+		LOGINF "Phase note: FIX active - $written of $counters->{affected} affected blocks corrected, $scrubbed zero point(s) deleted. The grabber still writes 0 every cycle; this daemon overwrites it with the true value AND removes the zero points, so means and windows stay clean.";
 	}
 	elsif( $counters->{healthy} + $counters->{trulyzero} > 0 ) {
 		LOGOK "Nothing to repair - the zero bug does not affect this installation at the moment.";
