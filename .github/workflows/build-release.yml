@@ -90,7 +90,7 @@ jobs:
           # top-level zip entry. It must be the FOLDER from plugin.cfg -
           # a source download would carry the repo name, which is wrong.
           mkdir -p "dist/${{ steps.plugin.outputs.folder }}"
-          cp -r plugin.cfg README.md LICENSE bin cron uninstall \
+          cp -r plugin.cfg README.md LICENSE bin cron uninstall postroot.sh \
                 "dist/${{ steps.plugin.outputs.folder }}/"
           cd dist
           zip -r "../${{ steps.plugin.outputs.folder }}.zip" .

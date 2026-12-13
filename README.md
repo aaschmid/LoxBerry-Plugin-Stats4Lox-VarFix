@@ -67,6 +67,14 @@ shows `AFFECTED` cases, wait for the next phase or the upstream fix.
 
   and the next analysis cycle (no restart needed) includes it.
 
+## Installation and updates
+
+The post-install script starts the daemon immediately after every install
+or update - no reboot needed, no manual start. On a daemon that is already
+running (from the previous install, or self-updated after an update) it is
+stopped first, then started fresh with the new code. At boot, the
+`cron.reboot` entry takes over.
+
 ## Uninstall
 
 Trivial by design: stop nothing, purge nothing, no packages. The analysis

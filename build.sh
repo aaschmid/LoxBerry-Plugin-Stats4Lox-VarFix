@@ -18,7 +18,7 @@ OUT="$FOLDER.zip"
 rm -f "$OUT"
 zip -r "$OUT" \
 	plugin.cfg README.md LICENSE \
-	bin cron uninstall \
+	bin cron uninstall postroot.sh \
 	-x '*.DS_Store' \
 	|| { echo "zip failed - is zip installed?"; exit 1; }
 
