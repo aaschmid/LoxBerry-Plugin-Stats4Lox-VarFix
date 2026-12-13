@@ -118,15 +118,26 @@ with the content
 The file is checked every cycle - no daemon restart needed to activate or
 deactivate; delete the file (or set `false`) to go back to dry-run. While
 active, every affected block gets its true value written once per cycle as
-the most recent point of the same series the grabber writes into. When the
-upstream grabber is fixed, the blocks turn `healthy` and the fix writes
-nothing by itself - it stays installed as a tripwire.
+the most recent point of the same series the grabber writes into - and the
+grabber's zero points are **deleted**, within the lookback window (see
+below). That matters for every aggregation: a mean over a window holding
+both the grabber's 0 and the true value would be garbage, so the zeros do
+not just get covered, they are removed. InfluxQL cannot delete by field
+value, so the zeros are found by timestamp first and deleted one by one -
+point-exact, never touching the true values next to them.
 
-Note while the grabber is still buggy: it writes a 0 every cycle and this
-fix overwrites it with the true value right after. The database then holds
-both points per minute (two timestamps), and Grafana shows the last one -
-the correct value. Point count per minute doubles until the grabber is
-fixed.
+**Lookback:** by default the scrubbing reaches 1 day back per cycle. The
+historical zero window since the bug started is drained gradually - set a
+larger span in `fix.json` to clean more history per cycle:
+
+```json
+{ "enabled": true, "lookback_days": 14 }
+```
+
+Once the historical zeros are gone, `lookback_days` can go back to 1 (the
+cycle's own zero is always covered). When the upstream grabber is fixed,
+the blocks turn `healthy` and the fix writes and deletes nothing by itself
+- it stays installed as a tripwire.
 
 ## Status
 

@@ -164,8 +164,8 @@ sub run_analysis
 
 	if( $counters->{affected} ) {
 		if( $fixing ) {
-			my $written = VarFix::fix_affected_blocks( rows => $rows, log => $log );
-			LOGINF "Phase note: FIX active - $written of $counters->{affected} affected blocks written. The grabber still writes 0 every cycle; this daemon overwrites it with the true value as the most recent point.";
+			my ( $written, $scrubbed ) = VarFix::fix_affected_blocks( rows => $rows, log => $log );
+			LOGINF "Phase note: FIX active - $written of $counters->{affected} affected blocks corrected, $scrubbed zero point(s) deleted. The grabber still writes 0 every cycle; this daemon overwrites it with the true value AND removes the zero points, so means and windows stay clean.";
 		}
 		else {
 			LOGINF "Phase note: DRY-RUN (Phase 2). The exact line protocol a write would put is logged per affected block above - still nothing is written. To activate the fix: config/plugins/stats4loxvarfix/fix.json with { \"enabled\": true }.";

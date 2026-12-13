@@ -390,6 +390,31 @@ sub fix_enabled
 	return ( $e =~ /^true$/i ) ? 1 : 0;
 }
 
+# How far back the zero scrubbing reaches, from fix.json ("lookback_days",
+# optional, default 1 day). The historical zero window since the bug started
+# is drained gradually: every cycle deletes the zeros of the last
+# lookback span. A larger span cleans more history per cycle but also runs
+# more DELETEs; a fresh installation without a long zero window needs no
+# lookback at all - the next-cycle DELETEs cover it.
+sub fix_lookback_days
+{
+	my $file = "$LoxBerry::System::lbpconfigdir/fix.json";
+	return 1 if( !-f $file );
+	my $raw = eval {
+		open( my $fh, '<', $file ) or die "$!\n";
+		local $/;
+		my $s = <$fh>;
+		close $fh;
+		$s;
+	};
+	return 1 if( $@ or !defined $raw );
+	my $cfg = eval { JSON::decode_json( $raw ) };
+	return 1 if( ref($cfg) ne 'HASH' );
+	my $d = $cfg->{lookback_days};
+	return 1 if( !defined $d or $d !~ /^[0-9]+$/ or $d < 1 );
+	return $d + 0;
+}
+
 # Executes the dry-run lines. Returns the number of points written.
 sub fix_affected_blocks
 {
@@ -397,6 +422,7 @@ sub fix_affected_blocks
 	my ($rows, $log) = ( $p{rows}, $p{log} );
 
 	my $written = 0;
+	my $scrubbed = 0;
 	my $now = time();
 
 	foreach my $r ( @{$rows} ) {
@@ -437,8 +463,80 @@ sub fix_affected_blocks
 		delete $write_failures{$uuid};
 		$written++;
 		$log->OK("VarFix '$r->{name}': WROTE $r->{would_write} into '$r->{measurement}' (was $r->{db_value})") if( $log );
+
+		# Scrub the zeros this cycle produced - and, with a larger lookback,
+		# the historical zero window gradually. Without this the series would
+		# hold both the grabber's 0 and the true value per minute, and every
+		# mean() over a window would be garbage: (0 + 94) / 2 = 47. InfluxQL
+		# cannot DELETE by field value, so the zeros are found by timestamp
+		# first, then deleted one by one. Deletion and correction run in the
+		# same cycle, back to back: what the next analysis reads as the last
+		# value is the true one, not a stale 0.
+		my $deleted = scrub_zeros( measurement => $r->{measurement}, uuid => $uuid, log => $log );
+		$scrubbed += $deleted if( $deleted );
 	}
-	return $written;
+	return wantarray ? ( $written, $scrubbed ) : $written;
+}
+
+#####################################################
+# Delete the zero points of one series within the lookback window.
+#
+# InfluxQL's DELETE cannot filter by field value, so the zero timestamps
+# are queried first and deleted one by one. Exact-timestamp DELETEs only:
+# the true value written by this same cycle sits NEXT to the zero in time,
+# never AT the same instant, so a point-exact DELETE cannot touch it. The
+# failure mode of a failed DELETE is a stale zero that the next cycle will
+# try again - never data loss of a true value.
+#####################################################
+sub scrub_zeros
+{
+	my %p = @_;
+	my ($measurement, $uuid, $log) = ( $p{measurement}, $p{uuid}, $p{log} );
+	my $days = fix_lookback_days();
+
+	# The zero points within the lookback window. time is returned as epoch
+	# (nanoseconds); the query result comes through the same CSV parser as
+	# the last-value read.
+	my $sql = sprintf(
+		q{SELECT time, "Default" FROM "%s" WHERE "uuid"='%s' AND "Default" = 0 AND time > now() - %dd},
+		influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $days );
+	my ($out, $err) = influx_execute( $sql );
+	if( defined $err ) {
+		$log->WARN("VarFix '$measurement': could not list the zero points - nothing deleted this cycle ($err)") if( $log );
+		return 0;
+	}
+
+	# Extract the epochs. The parser takes the last column as the value; the
+	# epoch is the second-to-last in CSV (name,time,Default) or the first in
+	# table format. Simplest robust path: split each line, find the token
+	# that looks like a nanosecond epoch.
+	my @epochs;
+	foreach my $row ( grep { /\S/ } split( /\r?\n/, $out // '' ) ) {
+		next if( $row =~ /^name[,\s]/ );   # CSV or table header
+		foreach my $tok ( split( /[\s,]+/, $row ) ) {
+			push @epochs, $tok if( $tok =~ /^\d{16,19}$/ );   # ns epoch
+		}
+	}
+	return 0 if( !@epochs );
+
+	my $deleted = 0;
+	foreach my $ns ( @epochs ) {
+		# InfluxQL DELETE wants an RFC3339 timestamp or epoch with precision
+		# suffix; nanoseconds with 'ns' is unambiguous.
+		my $sql = sprintf(
+			q{DELETE FROM "%s" WHERE "uuid"='%s' AND time = %dns},
+			influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $ns );
+		my (undef, $err) = influx_execute( $sql );
+		if( defined $err ) {
+			$log->WARN("VarFix '$measurement': could not delete the zero at $ns ($err)") if( $log );
+			next;
+		}
+		$deleted++;
+	}
+	if( $deleted and $log ) {
+		$log->INF("VarFix '$measurement': deleted $deleted zero point(s) from the last $days day(s)") if( $deleted );
+	}
+	return $deleted;
 }
 
 #####################################################
