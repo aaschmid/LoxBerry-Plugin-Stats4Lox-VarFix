@@ -396,16 +396,16 @@ sub fix_enabled
 	return ( $e =~ /^true$/i ) ? 1 : 0;
 }
 
-# How far back the zero scrubbing reaches, from fix.json ("lookback_days",
-# optional, default 1 day). The historical zero window since the bug started
-# is drained gradually: every cycle deletes the zeros of the last
-# lookback span. A larger span cleans more history per cycle but also runs
-# more DELETEs; a fresh installation without a long zero window needs no
-# lookback at all - the next-cycle DELETEs cover it.
-sub fix_lookback_days
+# How far back the zero scrubbing reaches, from fix.json ("lookback_minutes",
+# optional, default 30). The cycle's own zero is always covered; a larger
+# span also cleans older history. 30 minutes is the sweet spot for this
+# installation: it covers every zero the grabber could have written since
+# the last correction even across a daemon restart, without running a
+# growing number of DELETEs over days.
+sub fix_lookback_minutes
 {
 	my $file = "$LoxBerry::System::lbpconfigdir/fix.json";
-	return 1 if( !-f $file );
+	return 30 if( !-f $file );
 	my $raw = eval {
 		open( my $fh, '<', $file ) or die "$!\n";
 		local $/;
@@ -413,12 +413,12 @@ sub fix_lookback_days
 		close $fh;
 		$s;
 	};
-	return 1 if( $@ or !defined $raw );
+	return 30 if( $@ or !defined $raw );
 	my $cfg = eval { JSON::decode_json( $raw ) };
-	return 1 if( ref($cfg) ne 'HASH' );
-	my $d = $cfg->{lookback_days};
-	return 1 if( !defined $d or $d !~ /^[0-9]+$/ or $d < 1 );
-	return $d + 0;
+	return 30 if( ref($cfg) ne 'HASH' );
+	my $m = $cfg->{lookback_minutes};
+	return 30 if( !defined $m or $m !~ /^[0-9]+$/ or $m < 1 );
+	return $m + 0;
 }
 
 # Executes the dry-run lines. Returns the number of points written.
@@ -514,7 +514,7 @@ sub scrub_zeros
 {
 	my %p = @_;
 	my ($measurement, $uuid, $log) = ( $p{measurement}, $p{uuid}, $p{log} );
-	my $days = fix_lookback_days();
+	my $minutes = fix_lookback_minutes();
 
 	# The zero points within the lookback window. The SELECT goes out with
 	# -epoch ns so the time column arrives as a nanosecond epoch: the influx
@@ -524,8 +524,8 @@ sub scrub_zeros
 	# its own arg list, so the flag is appended to the SQL-carrying call
 	# through the s4linflux pass-through below.)
 	my $sql = sprintf(
-		q{SELECT time, "Default" FROM "%s" WHERE "uuid"='%s' AND "Default" = 0 AND time > now() - %dd},
-		influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $days );
+		q{SELECT time, "Default" FROM "%s" WHERE "uuid"='%s' AND "Default" = 0 AND time > now() - %dm},
+		influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $minutes );
 	my ($out, $err) = influx_execute( $sql, [ '-epoch', 'ns' ] );
 	if( defined $err ) {
 		$log->WARN("VarFix '$measurement': could not list the zero points - nothing deleted this cycle ($err)") if( $log );
@@ -568,7 +568,7 @@ sub scrub_zeros
 		$deleted++;
 	}
 	if( $deleted and $log ) {
-		$log->INF("VarFix '$measurement': deleted $deleted zero point(s) from the last $days day(s)") if( $deleted );
+		$log->INF("VarFix '$measurement': deleted $deleted zero point(s) from the last $minutes minute(s)") if( $deleted );
 	}
 	return $deleted;
 }
