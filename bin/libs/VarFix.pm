@@ -29,19 +29,24 @@ our $STATS4LOX_FOLDER = 'stats4lox';
 #####################################################
 sub stats4lox_configdir
 {
-	# Careful: $LoxBerry::System::lbpconfigdir is THIS plugin's own config
-	# directory (…/plugins/stats4loxvarfix) - the first live run proved it
-	# (looked for …/stats4loxvarfix/stats4lox/stats.json). The Stats4Lox
-	# plugin is a SIBLING, so the path is built from the config base:
-	#   $lbhomedir/config/plugins/stats4lox
-	# The environment variable LBPCONFIG is exactly that base - it is what
-	# the s4linflux wrapper and the uninstall script use - so it takes
-	# precedence when set (daemon started from cron, where LoxBerry exports
-	# it), and lbhomedir + /config is the fallback when run by hand.
+	# Careful - two different "config dirs" exist on a LoxBerry:
+	#
+	#   $LoxBerry::System::lbpconfigdir  THIS plugin's own dir:
+	#   …/config/plugins/stats4loxvarfix (the first live run proved it)
+	#   $ENV{LBPCONFIG}                  the plugins config BASE:
+	#   …/config/plugins                 (the second live run proved it:
+	#                                    the path came out as
+	#                                    …/config/plugins/plugins/stats4lox,
+	#                                    so LBPCONFIG already ends in /plugins)
+	#
+	# The Stats4Lox plugin is a SIBLING: its dir is $LBPCONFIG/stats4lox,
+	# the same pattern the s4linflux wrapper and the uninstall script use
+	# ($LBPCONFIG/$PDIR). Fallback when run by hand without the LoxBerry
+	# environment: $lbhomedir/config/plugins.
 	my $base = $ENV{LBPCONFIG}
-	        // ($LoxBerry::System::lbhomedir ? "$LoxBerry::System::lbhomedir/config" : undef)
-	        // '/opt/loxberry/config';
-	return "$base/plugins/$STATS4LOX_FOLDER";
+	        // ($LoxBerry::System::lbhomedir ? "$LoxBerry::System::lbhomedir/config/plugins" : undef)
+	        // '/opt/loxberry/config/plugins';
+	return "$base/$STATS4LOX_FOLDER";
 }
 
 sub stats4lox_statsfile
@@ -128,8 +133,9 @@ sub influx_execute
 	my @cmd = ( $bin, '-ssl', '-unsafeSsl', '-execute', $sql );
 	# s4linflux is a bash script reading credentials from its plugin's config:
 	# it needs $LBPCONFIG, which the LoxBerry environment provides. Make sure
-	# it is set also when run by hand outside the LoxBerry env.
-	local $ENV{LBPCONFIG} = $ENV{LBPCONFIG} // '/opt/loxberry/config';
+	# it is set also when run by hand outside the LoxBerry env. LBPCONFIG is
+	# the plugins config base (…/config/plugins) - see stats4lox_configdir.
+	local $ENV{LBPCONFIG} = $ENV{LBPCONFIG} // '/opt/loxberry/config/plugins';
 	my $out = eval {
 		require Capture::Tiny;
 		Capture::Tiny::capture_stdout( sub { system(@cmd) } );
