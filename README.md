@@ -28,7 +28,7 @@ affected.
 |---|---|---|---|
 | 0.1.x | Analyse | no | Check every minute (temporary while the bug is observed; the plan reverts to 5 minutes after the analysis phase): true value from the Miniserver (bare query) vs. last value in the database for each selected block. Everything to the log, four explicitly named cases. |
 | 0.2.x | Dry run | no | Additionally logs the exact line-protocol point a writing phase WOULD put, per affected block - mirroring the grabber's point shape (same tags, `source=grabber`), so the write lands in the same series. |
-| 0.3.x | Fix | yes | On an explicit configuration switch, writes the true value into the same series (identical tags incl. `source=grabber`), so graphs see the correct latest point. |
+| 0.3.x | Fix | yes | **Shipped in 0.3.0.** Writes the true value into the same series (identical tags incl. `source=grabber`) for every AFFECTED block. Gated by a configuration file that must be created by hand; missing or false means dry-run. Failed writes retry next cycle; five in a row suspend that block's writes for 10 minutes. |
 | 0.4.x | Scrub | destructive | Optional removal of historical zero windows (`DELETE` per time range, preview and `--force` required). Only shipped if wanted. |
 
 Install the current version, let it run, check the log. The dry-run lines
@@ -101,6 +101,33 @@ cycles, so nothing but history is lost. When the cadence returns to five
 minutes after the analysis phase, growth drops back to ~8 MB a month and
 the cap holds roughly three weeks of history.
 
+## Activating the fix (Phase 3)
+
+Nothing is written until you say so. To switch the fix on, create
+
+```
+/opt/loxberry/config/plugins/stats4loxvarfix/fix.json
+```
+
+with the content
+
+```json
+{ "enabled": true }
+```
+
+The file is checked every cycle - no daemon restart needed to activate or
+deactivate; delete the file (or set `false`) to go back to dry-run. While
+active, every affected block gets its true value written once per cycle as
+the most recent point of the same series the grabber writes into. When the
+upstream grabber is fixed, the blocks turn `healthy` and the fix writes
+nothing by itself - it stays installed as a tripwire.
+
+Note while the grabber is still buggy: it writes a 0 every cycle and this
+fix overwrites it with the true value right after. The database then holds
+both points per minute (two timestamps), and Grafana shows the last one -
+the correct value. Point count per minute doubles until the grabber is
+fixed.
+
 ## Status
 
-Version 0.1.0, phase 1 implemented. Not yet released.
+Version 0.3.0, phases 1-3 implemented: analysis, dry run, fix.

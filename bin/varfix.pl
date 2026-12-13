@@ -149,6 +149,11 @@ sub run_analysis
 
 	my ($counters, $rows) = VarFix::analyse_blocks( log => $log, blocks => \@vars );
 
+	# Phase 3: execute the dry-run lines when the user has switched it on.
+	# fix_enabled() is the ONLY gate - its config file missing or false means
+	# dry-run, no matter what.
+	my $fixing = VarFix::fix_enabled();
+
 	# Summary line a user can scan for: the run in one sentence. All counters
 	# are listed so they sum to the total - a missing case (nodata) made the
 	# numbers not add up, which reads like blocks vanished.
@@ -158,7 +163,13 @@ sub run_analysis
 		$counters->{trulyzero}, $counters->{nodata}, $counters->{unreachable}, $counters->{skipped} );
 
 	if( $counters->{affected} ) {
-		LOGINF "Phase note: DRY-RUN (Phase 2). The exact line protocol a write would put is logged per affected block above - still nothing is written. The write phase (Phase 3) executes exactly these lines, gated by its own configuration switch.";
+		if( $fixing ) {
+			my $written = VarFix::fix_affected_blocks( rows => $rows, log => $log );
+			LOGINF "Phase note: FIX active - $written of $counters->{affected} affected blocks written. The grabber still writes 0 every cycle; this daemon overwrites it with the true value as the most recent point.";
+		}
+		else {
+			LOGINF "Phase note: DRY-RUN (Phase 2). The exact line protocol a write would put is logged per affected block above - still nothing is written. To activate the fix: config/plugins/stats4loxvarfix/fix.json with { \"enabled\": true }.";
+		}
 	}
 	elsif( $counters->{healthy} + $counters->{trulyzero} > 0 ) {
 		LOGOK "Nothing to repair - the zero bug does not affect this installation at the moment.";

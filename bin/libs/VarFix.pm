@@ -348,6 +348,100 @@ sub analyse_blocks
 }
 
 #####################################################
+# Phase 3: the fix. Writes the true value of every AFFECTED block into
+# the SAME series the grabber writes into - the dry-run lines of Phase 2
+# are the executable specification, and this executes them.
+#
+# Gated by fix_enabled(): config/plugins/stats4loxvarfix/fix.json with
+# "enabled": true. The file missing or false means DRY-RUN, nothing is
+# written - the fail-safe default of the whole phase concept.
+#
+# Failure handling: a failed write does not end the world - the next cycle
+# tries again. But a block that fails repeatedly would hammer the database
+# every minute, so each block's consecutive failures are counted and after
+# five the block sits out for ten minutes (in-memory, daemon lifetime; a
+# restart forgets it, which is acceptable for a correctness fix).
+#####################################################
+
+my %write_failures;      # uuid => consecutive failed writes
+my %write_suspended;     # uuid => epoch until which the block sits out
+use constant MAX_WRITE_FAILURES => 5;
+use constant WRITE_SUSPEND_SECS  => 600;
+
+sub fix_enabled
+{
+	my $file = "$LoxBerry::System::lbpconfigdir/fix.json";
+	return 0 if( !-f $file );
+	my $raw = eval {
+		open( my $fh, '<', $file ) or die "$!\n";
+		local $/;
+		my $s = <$fh>;
+		close $fh;
+		$s;
+	};
+	return 0 if( $@ or !defined $raw );
+	my $cfg = eval { JSON::decode_json( $raw ) };
+	return 0 if( ref($cfg) ne 'HASH' );
+	my $e = $cfg->{enabled};
+	# Accept the JSON boolean (decode_json gives a JSON::PP::Boolean for
+	# true/false) and the string forms - both "true" and true mean on.
+	return 0 if( !defined $e );
+	return 1 if( ref($e) and ref($e) eq 'JSON::PP::Boolean' and $e );
+	return ( $e =~ /^true$/i ) ? 1 : 0;
+}
+
+# Executes the dry-run lines. Returns the number of points written.
+sub fix_affected_blocks
+{
+	my %p = @_;
+	my ($rows, $log) = ( $p{rows}, $p{log} );
+
+	my $written = 0;
+	my $now = time();
+
+	foreach my $r ( @{$rows} ) {
+		next if( ($r->{case} // '') ne 'affected' );
+		my $uuid = $r->{uuid} // '';
+
+		my $until = $write_suspended{$uuid} // 0;
+		if( $until > $now ) {
+			$log->INF("VarFix '$r->{name}': write suspended after repeated failures until " . scalar( localtime( $until ) ) ) if( $log );
+			next;
+		}
+
+		my $line = $r->{dryrun_line};
+		if( !defined $line ) {
+			# Should not happen - the affected case builds the line. But a
+			# non-numeric value would end here (dryrun_line returns undef),
+			# and that is exactly the visible failure the dry run wanted.
+			$log->ERR("VarFix '$r->{name}': no valid line protocol for this block - not written") if( $log );
+			next;
+		}
+
+		# INSERT of the exact point. No timestamp in the line: InfluxDB
+		# stamps at write time, which is the definition of the fix.
+		my ($out, $err) = influx_execute( "INSERT " . $line );
+		if( defined $err ) {
+			$write_failures{$uuid} = ( $write_failures{$uuid} // 0 ) + 1;
+			if( $write_failures{$uuid} >= MAX_WRITE_FAILURES ) {
+				$write_suspended{$uuid} = $now + WRITE_SUSPEND_SECS;
+				delete $write_failures{$uuid};
+				$log->ERR("VarFix '$r->{name}': write failed " . MAX_WRITE_FAILURES . " times in a row - suspending writes for " . WRITE_SUSPEND_SECS . " s ($err)") if( $log );
+			}
+			else {
+				$log->WARN("VarFix '$r->{name}': write failed (" . $write_failures{$uuid} . ". attempt): $err") if( $log );
+			}
+			next;
+		}
+
+		delete $write_failures{$uuid};
+		$written++;
+		$log->OK("VarFix '$r->{name}': WROTE $r->{would_write} into '$r->{measurement}' (was $r->{db_value})") if( $log );
+	}
+	return $written;
+}
+
+#####################################################
 # The analysis for one block. Nothing is written.
 # Returns a hashref with the case in plain text and a value snapshot.
 #####################################################
@@ -420,8 +514,12 @@ sub analyse_block
 		# source=grabber) so both land in the same series - see dryrun_line().
 		my $line = dryrun_line( $e, $msv );
 		$result->{dryrun_line} = $line;
-		$log->ERR("VarFix '$name': AFFECTED by issue #163 - Miniserver answers $msv, database holds $dbv. A writing phase would put $msv as the most recent point.");
-		$log->INF("VarFix '$name': DRY-RUN line protocol: $line") if( defined $line );
+		$log->ERR("VarFix '$name': AFFECTED by issue #163 - Miniserver answers $msv, database holds $dbv.");
+		# The line itself is logged in the dry run (the executable specification)
+		# and only mentioned as a pointer when the fix is active - fix_enabled
+		# is not known here, so varfix.pl decides which label fits. Keep this
+		# module free of the mode decision.
+		$log->INF("VarFix '$name': would write line protocol: $line") if( defined $line );
 	}
 	else {
 		$result->{case} = 'healthy';
