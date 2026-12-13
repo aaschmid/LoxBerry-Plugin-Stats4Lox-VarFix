@@ -1,0 +1,66 @@
+name: Build release zip
+
+# Builds the plugin zip and attaches it to the release.
+#
+# Triggered when a release is published: create the release (via the web UI
+# or `gh release create v0.1.0 --title ... --notes ...`), and this workflow
+# adds the zip the LoxBerry plugin manager installs from
+#
+#   https://github.com/<owner>/<repo>/releases/latest/download/stats4loxvarfix.zip
+#
+# The upload happens INVOLUNTARILY correct every time: the zip name comes
+# from plugin.cfg FOLDER, so a future rename cannot produce an asset that
+# no longer matches the install URL.
+#
+# Deliberately not done here: running tests. Phase 1 has none that run
+# outside a LoxBerry (the analysis needs LoxBerry::System and the plugin
+# layout); the syntax check below is the honest minimum.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch: {}   # manual rebuild: overwrites the asset of the latest release
+
+permissions:
+  contents: write   # required to upload the asset to the release
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read plugin identity from plugin.cfg
+        id: plugin
+        run: |
+          FOLDER=$(awk -F= '$1=="FOLDER"{print $2}' plugin.cfg | tr -d '[:space:]')
+          VERSION=$(awk -F= '$1=="VERSION"{print $2}' plugin.cfg | tr -d '[:space:]')
+          echo "folder=$FOLDER" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Syntax-check the Perl sources
+        run: |
+          for f in bin/*.pl bin/libs/*.pm; do
+            perl -c "$f" >/dev/null 2>&1 \
+              || { echo "::error file=$f::perl -c failed"; exit 1; }
+          done
+
+      - name: Build the zip with a top-level folder matching plugin.cfg
+        run: |
+          # The plugin manager names the installed plugin folder after the
+          # top-level zip entry. It must be the FOLDER from plugin.cfg -
+          # a source download would carry the repo name, which is wrong.
+          mkdir -p "dist/${{ steps.plugin.outputs.folder }}"
+          cp -r plugin.cfg README.md LICENSE bin cron uninstall \
+                "dist/${{ steps.plugin.outputs.folder }}/"
+          cd dist
+          zip -r "../${{ steps.plugin.outputs.folder }}.zip" .
+
+      - name: Upload the zip to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            "${{ steps.plugin.outputs.folder }}.zip" --clobber
