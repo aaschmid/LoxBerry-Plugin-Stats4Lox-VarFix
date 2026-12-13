@@ -33,10 +33,14 @@ use FindBin qw($Bin);
 use lib "$Bin/libs";
 use VarFix;
 
-# Analysis cadence in seconds. Five minutes like the default interval of the
-# Stats4Lox grabber: whatever the grabber wrote in between, one observation
-# per interval is enough to see the zero pattern.
-my $INTERVAL = 300;
+# Analysis cadence in seconds. While the bug is being observed, one minute:
+# the shortest cycle the Stats4Lox grabber supports (its min_interval floor),
+# and short enough to watch a fix take effect without waiting. Once the
+# analysis phase is over this can go back to 300 - one observation per
+# grabber interval is all the zero pattern needs. One minute also means the
+# daemon's Miniserver request fires at most once per minute per VAR block,
+# the same pace the grabber itself polls with.
+my $INTERVAL = 60;
 
 my $log = LoxBerry::Log->new(
 	name => 'VarFix',
