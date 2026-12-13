@@ -156,7 +156,7 @@ sub run_analysis
 		$counters->{trulyzero}, $counters->{unreachable}, $counters->{skipped} );
 
 	if( $counters->{affected} ) {
-		LOGINF "Phase note: a writing phase would requeue the affected blocks with their true value. Nothing was written in this run (analysis only).";
+		LOGINF "Phase note: DRY-RUN (Phase 2). The exact line protocol a write would put is logged per affected block above - still nothing is written. The write phase (Phase 3) executes exactly these lines, gated by its own configuration switch.";
 	}
 	elsif( $counters->{healthy} + $counters->{trulyzero} > 0 ) {
 		LOGOK "Nothing to repair - the zero bug does not affect this installation at the moment.";

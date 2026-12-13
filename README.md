@@ -26,8 +26,8 @@ affected.
 
 | Version | Phase | Writes to InfluxDB? | What it does |
 |---|---|---|---|
-| 0.1.x | Analyse | no | Check every 5 minutes: true value from the Miniserver (bare query) vs. last value in the database for each active VAR block. Everything to the log, four explicitly named cases. |
-| 0.2.x | Dry run | no | Additionally logs the exact line-protocol point a writing phase WOULD put, per affected block. |
+| 0.1.x | Analyse | no | Check every minute: true value from the Miniserver (bare query) vs. last value in the database for each selected block. Everything to the log, four explicitly named cases. |
+| 0.2.x | Dry run | no | Additionally logs the exact line-protocol point a writing phase WOULD put, per affected block - mirroring the grabber's point shape (same tags, `source=grabber`), so the write lands in the same series. |
 | 0.3.x | Fix | yes | On an explicit configuration switch, writes the true value into the same series (identical tags incl. `source=grabber`), so graphs see the correct latest point. |
 | 0.4.x | Scrub | destructive | Optional removal of historical zero windows (`DELETE` per time range, preview and `--force` required). Only shipped if wanted. |
 

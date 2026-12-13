@@ -356,6 +356,7 @@ sub analyse_block
 		ms_value      => undef,
 		db_value      => undef,
 		would_write   => undef,
+		dryrun_line   => undef,   # Phase 2: the exact line protocol a write WOULD put
 	};
 
 	# --- true value from the Miniserver -------------------------------
@@ -402,7 +403,14 @@ sub analyse_block
 	elsif( !$ms_zero && $db_zero ) {
 		$result->{case} = 'affected';
 		$result->{would_write} = $msv;
+		# The exact line protocol the writing phase would put, built here so
+		# the dry-run log shows what a write does BEFORE anything writes.
+		# Mirrors the grabber's point shape exactly (same tags, same field,
+		# source=grabber) so both land in the same series - see dryrun_line().
+		my $line = dryrun_line( $e, $msv );
+		$result->{dryrun_line} = $line;
 		$log->ERR("VarFix '$name': AFFECTED by issue #163 - Miniserver answers $msv, database holds $dbv. A writing phase would put $msv as the most recent point.");
+		$log->INF("VarFix '$name': DRY-RUN line protocol: $line") if( defined $line );
 	}
 	else {
 		$result->{case} = 'healthy';
@@ -450,6 +458,41 @@ sub influxql_quote_string
 #####################################################
 # The truth-test for "0" that works on both strings and numbers.
 # strict: numeric-looking only, exactly zero.
+#####################################################
+# The line protocol point the writing phase WOULD put (Phase 2 dry run).
+#
+# Mirrors the grabber's point shape exactly - same measurement, same tags
+# (incl. source=grabber), same field "Default" - so the corrected point
+# lands in the SAME series the grabber writes into and Grafana continues
+# the existing curve without a second one. The escaping follows
+# Stats4Lox::influx_lineprot: measurement and tag values escape comma and
+# space, the field value stays numeric.
+#
+# No timestamp on purpose: without one, InfluxDB stamps the point at
+# write time, which is what a fix phase wants ("the most recent point is
+# correct as of now").
+#####################################################
+sub dryrun_line
+{
+	my ($e, $value) = @_;
+	return undef if( !defined $value );
+
+	my $m = $e->{measurementname} // '';
+	return undef if( $m eq '' );
+	$m =~ s/([ ,])/\\$1/g;
+
+	my @tags;
+	push @tags, "source=grabber";
+	for my $k (qw(name description uuid type category room msno)) {
+		my $v = $e->{$k};
+		next if( !defined $v or $v eq '' );
+		$v =~ s/([ ,])/\\$1/g;
+		push @tags, "$k=$v";
+	}
+
+	return $m . ',' . join( ',', @tags ) . ' Default=' . $value;
+}
+
 #####################################################
 sub looks_zero
 {
