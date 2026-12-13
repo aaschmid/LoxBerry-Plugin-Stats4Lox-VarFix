@@ -214,7 +214,7 @@ sub own_types_file
 # also works when run by hand.
 sub influx_execute
 {
-	my ($sql) = @_;
+	my ($sql, $extra_args) = @_;
 	my $bin = "s4linflux";
 	unless( `which $bin 2>/dev/null` ) {
 		$bin = "/opt/loxberry/bin/plugins/$STATS4LOX_FOLDER/s4linflux";
@@ -232,7 +232,7 @@ sub influx_execute
 	# cannot read as CSV. The raw output in the error of the previous live run
 	# identified exactly that.
 	my @cmd = ( $bin, '-ssl', '-unsafeSsl', '-database', $database,
-	            '-format', 'csv', '-execute', $sql );
+	            '-format', 'csv', @{ $extra_args || [] }, '-execute', $sql );
 	# s4linflux is a bash script reading credentials from its plugin's config:
 	# it needs $LBPCONFIG, which the LoxBerry environment provides. Make sure
 	# it is set also when run by hand outside the LoxBerry env. LBPCONFIG is
@@ -245,6 +245,12 @@ sub influx_execute
 	if( $@ ) {
 		return ( undef, "influx client failed: $@" );
 	}
+	# The exit code IS the result. A failed query or DELETE exits non-zero,
+	# prints its error to stderr and may leave stdout empty - treating that
+	# as output would count failed DELETEs as deleted zeros and empty SELECT
+	# results as "no zeros exist". This was the silent-failure path of the
+	# scrubbing until this check existed.
+	return ( undef, "influx exited with code $? for: " . substr( $sql, 0, 80 ) ) if( $? != 0 );
 	return ( $out, undef );
 }
 
@@ -479,6 +485,22 @@ sub fix_affected_blocks
 }
 
 #####################################################
+# RFC3339 timestamp -> nanosecond epoch. Fallback for the zero-scrub
+# listing when the CLI ignores -epoch ns and renders time as
+# 2026-12-13T22:29:00Z. Assumes UTC (the Z suffix); a timestamp with an
+# explicit offset is not produced by influx, so it is not handled.
+#####################################################
+sub _rfc3339_to_ns
+{
+	my ($s) = @_;
+	return undef if( !defined $s or $s !~ /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/ );
+	my ($y, $mo, $d, $h, $mi, $sec) = ( $1, $2, $3, $4, $5, $6 );
+	my $epoch = eval { require Time::Local; Time::Local::timegm( $sec, $mi, $h, $d, $mo - 1, $y ) };
+	return undef if( $@ or !defined $epoch );
+	return $epoch . '000000000';
+}
+
+#####################################################
 # Delete the zero points of one series within the lookback window.
 #
 # InfluxQL's DELETE cannot filter by field value, so the zero timestamps
@@ -494,28 +516,40 @@ sub scrub_zeros
 	my ($measurement, $uuid, $log) = ( $p{measurement}, $p{uuid}, $p{log} );
 	my $days = fix_lookback_days();
 
-	# The zero points within the lookback window. time is returned as epoch
-	# (nanoseconds); the query result comes through the same CSV parser as
-	# the last-value read.
+	# The zero points within the lookback window. The SELECT goes out with
+	# -epoch ns so the time column arrives as a nanosecond epoch: the influx
+	# CLI renders time as RFC3339 by default, which the epoch extraction
+	# below would silently match nothing of. -format csv is set globally in
+	# influx_execute; this query adds its own -epoch. (influx_execute builds
+	# its own arg list, so the flag is appended to the SQL-carrying call
+	# through the s4linflux pass-through below.)
 	my $sql = sprintf(
 		q{SELECT time, "Default" FROM "%s" WHERE "uuid"='%s' AND "Default" = 0 AND time > now() - %dd},
 		influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $days );
-	my ($out, $err) = influx_execute( $sql );
+	my ($out, $err) = influx_execute( $sql, [ '-epoch', 'ns' ] );
 	if( defined $err ) {
 		$log->WARN("VarFix '$measurement': could not list the zero points - nothing deleted this cycle ($err)") if( $log );
 		return 0;
 	}
 
-	# Extract the epochs. The parser takes the last column as the value; the
-	# epoch is the second-to-last in CSV (name,time,Default) or the first in
-	# table format. Simplest robust path: split each line, find the token
-	# that looks like a nanosecond epoch.
+	# Extract the epochs. With -epoch ns the time column arrives as a
+	# nanosecond epoch; an RFC3339 fallback covers a CLI that ignores the
+	# flag. A WARN when rows exist but no epoch could be extracted: without
+	# it, "scrub did nothing" and "no zeros exist" would be indistinguishable
+	# - the exact silent no-op this function must never be.
 	my @epochs;
+	my @rows_data;
 	foreach my $row ( grep { /\S/ } split( /\r?\n/, $out // '' ) ) {
 		next if( $row =~ /^name[,\s]/ );   # CSV or table header
+		push @rows_data, $row;
 		foreach my $tok ( split( /[\s,]+/, $row ) ) {
 			push @epochs, $tok if( $tok =~ /^\d{16,19}$/ );   # ns epoch
+			push @epochs, _rfc3339_to_ns( $tok ) if( $tok =~ /^\d{4}-\d{2}-\d{2}T/ );
 		}
+	}
+	if( @rows_data and !@epochs ) {
+		$log->WARN("VarFix '$measurement': found " . scalar(@rows_data) . " data row(s) but no parsable timestamp - nothing deleted this cycle. Raw first row: " . substr( $rows_data[0], 0, 80 )) if( $log );
+		return 0;
 	}
 	return 0 if( !@epochs );
 
