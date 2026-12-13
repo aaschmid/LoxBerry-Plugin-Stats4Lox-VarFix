@@ -110,13 +110,17 @@ jobs:
           # RELEASECFG) and compares its VERSION against the installed plugin.
           # Rewritten here on every release publish so it can never fall
           # behind the actual release: version, pinned asset URL, info URL.
+          # Written with printf, not a heredoc - the workflow learned that
+          # lesson earlier in this same file: an indented terminator does not
+          # match (<< needs column 0), and the YAML indentation would end up
+          # in the file, making [AUTOUPDATE] unparsable.
           TAG="${GITHUB_REF_NAME}"
-          cat > release.cfg <<EOCFG
-          [AUTOUPDATE]
-          VERSION=${{ steps.plugin.outputs.version }}
-          ARCHIVEURL=https://github.com/${{ github.repository }}/releases/download/${TAG}/${{ steps.plugin.outputs.folder }}.zip
-          INFOURL=https://github.com/${{ github.repository }}/releases/tag/${TAG}
-          EOCFG
+          printf '%s\n' \
+            '[AUTOUPDATE]' \
+            "VERSION=${{ steps.plugin.outputs.version }}" \
+            "ARCHIVEURL=https://github.com/${{ github.repository }}/releases/download/${TAG}/${{ steps.plugin.outputs.folder }}.zip" \
+            "INFOURL=https://github.com/${{ github.repository }}/releases/tag/${TAG}" > release.cfg
+          cat release.cfg
 
       - name: Commit the updated release.cfg to main
         if: github.event_name == 'release'
