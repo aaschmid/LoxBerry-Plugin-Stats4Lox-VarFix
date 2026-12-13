@@ -216,8 +216,12 @@ sub influx_execute
 	# it the CLI answers every query with "database name required". The name
 	# comes from stats4lox's own configuration, default "stats4lox".
 	my $database = influx_database_name();
+	# -format csv: without it the influx CLI prints its default COLUMN format
+	# (an aligned table like "1797197596000000000 0"), which the parser below
+	# cannot read as CSV. The raw output in the error of the previous live run
+	# identified exactly that.
 	my @cmd = ( $bin, '-ssl', '-unsafeSsl', '-database', $database,
-	            '-execute', $sql );
+	            '-format', 'csv', '-execute', $sql );
 	# s4linflux is a bash script reading credentials from its plugin's config:
 	# it needs $LBPCONFIG, which the LoxBerry environment provides. Make sure
 	# it is set also when run by hand outside the LoxBerry env. LBPCONFIG is
@@ -270,11 +274,21 @@ sub influx_last_default
 	}
 	my $row = $data[-1];
 	my @cols = split( /,/, $row, -1 );
-	if( @cols < 2 ) {
+	my $val;
+	if( @cols >= 2 ) {
+		# CSV: name,time,value or time,value
+		$val = $cols[-1];
+	}
+	elsif( $row =~ /^\d+\s+(-?[0-9.eE+-]+)$/ ) {
+		# Table format that slips through despite -format csv (e.g. an older
+		# CLI ignoring the flag): "epoch value", space-separated. The raw
+		# output of the v0.1.8 live run identified exactly that shape.
+		$val = $1;
+	}
+	else {
 		return ( undef, "unexpected influx row for $m: " . substr( $row, 0, 80 ) );
 	}
-	my $val = $cols[-1];
-	return ( undef, undef ) if( $val eq '' );
+	return ( undef, undef ) if( !defined $val or $val eq '' );
 	return ( $val, undef );
 }
 
