@@ -127,10 +127,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if( git diff --quiet release.cfg ); then
+          # The release event checks out the TAG as a detached HEAD. The
+          # first run failed with 'You are not currently on a branch' - the
+          # push needs an explicit refspec. push HEAD:main lands the commit
+          # on main, which is where release.cfg must live for RELEASECFG.
+          if git diff --quiet release.cfg; then
             echo "release.cfg unchanged - nothing to commit"
           else
             git add release.cfg
             git commit -m "ci: release.cfg for ${GITHUB_REF_NAME}"
-            git push
+            git push origin HEAD:main
           fi
