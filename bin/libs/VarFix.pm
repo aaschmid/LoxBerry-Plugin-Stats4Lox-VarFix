@@ -1,0 +1,269 @@
+package VarFix;
+# The analysis shared by all phases of the Stats4Lox VarFix plugin.
+#
+# Reading functions only - Phase 1 (analysis) and Phase 2 (dry run) do not
+# write anything. The write function for Phase 3 lives in its own module so
+# that the analysis plugin cannot write by accident (not implemented in this
+# version, see the plan in the README).
+#
+# Everything here is deliberately self-contained: no Globals.pm of the
+# Stats4Lox plugin is loaded, because that module resolves paths against the
+# OTHER plugin's installation and dies if it is missing. Paths are built
+# from LoxBerry::System's per-plugin directories instead.
+
+use warnings;
+use strict;
+use JSON;
+use LoxBerry::System;
+
+# LoxBerry::System does not export is_enabled for module use: call it fully
+# qualified.
+sub _enabled { return LoxBerry::System::is_enabled( $_[0] ) }
+
+# The Stats4Lox plugin's folder name. Hard coded on purpose: this plugin's
+# whole job is defined relative to that installation.
+our $STATS4LOX_FOLDER = 'stats4lox';
+
+#####################################################
+# Paths of the Stats4Lox installation, resolved at runtime
+#####################################################
+sub stats4lox_configdir
+{
+	# LoxBerry: config lives under /opt/loxberry/config/plugins/<folder>
+	return "$LoxBerry::System::lbpconfigdir/$STATS4LOX_FOLDER";
+}
+
+sub stats4lox_statsfile
+{
+	return stats4lox_configdir() . "/stats.json";
+}
+
+sub stats4lox_credfile
+{
+	return stats4lox_configdir() . "/cred.json";
+}
+
+#####################################################
+# Read stats.json of the Stats4Lox plugin
+# Returns a hashref like the file itself: { loxone => [...] }
+#####################################################
+sub read_stats
+{
+	my %p = @_;
+	my $file = stats4lox_statsfile();
+	if( ! -f $file ) {
+		$p{log}->ERR( "VarFix " . "stats.json not found at $file" ) if( $p{log} );
+		return undef;
+	}
+	my $raw = eval {
+		open( my $fh, '<', $file ) or die "$!\n";
+		local $/;
+		my $s = <$fh>;
+		close $fh;
+		$s;
+	};
+	if( $@ or !defined $raw ) {
+		$p{log}->ERR("VarFix Could not read $file: $@") if( $p{log} );
+		return undef;
+	}
+	my $data = eval { JSON::decode_json( $raw ) };
+	if( $@ or ref($data) ne 'HASH' ) {
+		$p{log}->ERR("VarFix $file could not be parsed as JSON: $@") if( $p{log} );
+		return undef;
+	}
+	return $data;
+}
+
+#####################################################
+# Select the blocks this plugin cares about
+# Type must match 'Var' case-insensitively; grabber stores 'VAR' or 'Var'
+# depending on where the type came from, and uc() covers both.
+# Returns a list of hashrefs.
+#####################################################
+sub select_var_blocks
+{
+	my ($stats) = @_;
+	return () if( ref($stats) ne 'HASH' or ref($stats->{loxone}) ne 'ARRAY' );
+
+	my @out;
+	foreach my $e ( @{ $stats->{loxone} } ) {
+		next if( !defined $e->{msno} or !defined $e->{uuid} or !defined $e->{measurementname} );
+		next if( !_enabled( $e->{active} ) );
+		next if( uc( $e->{type} // '' ) ne 'VAR' );
+		push @out, $e;
+	}
+	return @out;
+}
+
+#####################################################
+# InfluxDB query through the shipped s4linflux wrapper
+#####################################################
+# Uses the Stats4Lox plugin's s4linflux, which resolves the credentials from
+# its own cred.json. Expects the plugin's bin dir on the PATH built by the
+# LoxBerry cron environment. Falls back to the absolute path so the script
+# also works when run by hand.
+sub influx_execute
+{
+	my ($sql) = @_;
+	require IPC::Open3;
+	my $bin = "s4linflux";
+	unless( `which $bin 2>/dev/null` ) {
+		$bin = "/opt/loxberry/bin/plugins/$STATS4LOX_FOLDER/s4linflux";
+	}
+	# quotemeta, but the wrapper's arguments are plain strings - a shell*
+	# would mangle quotes, so bypass the shell entirely.
+	my @cmd = ( $bin, '-ssl', '-unsafeSsl', '-execute', $sql );
+	# s4linflux is a bash script reading credentials from its plugin's config:
+	# it needs $LBPCONFIG, which the LoxBerry environment provides. Make sure
+	# it is set also when run by hand outside the LoxBerry env.
+	local $ENV{LBPCONFIG} = $ENV{LBPCONFIG} // '/opt/loxberry/config';
+	my $out = eval {
+		require Capture::Tiny;
+		Capture::Tiny::capture_stdout( sub { system(@cmd) } );
+	};
+	if( $@ ) {
+		return ( undef, "influx client failed: $@" );
+	}
+	return ( $out, undef );
+}
+
+#####################################################
+# Read the last value of the Default field of a measurement
+# Returns (value, error). value is undef when nothing was found.
+#####################################################
+sub influx_last_default
+{
+	my %p = @_;
+	my $m = $p{measurement} or return ( undef, 'no measurement given' );
+	my $uuid = $p{uuid} or return ( undef, 'no uuid given' );
+	my $sql = sprintf(
+		q{SELECT "Default" FROM "%s" WHERE "uuid"='%s' ORDER BY "time" DESC LIMIT 1},
+		$m, $uuid );
+	my ($out, $err) = influx_execute( $sql );
+	return ( undef, $err ) if( $err );
+	if( !$out or $out =~ /no results/i ) {
+		return ( undef, undef );   # series exists but empty, or absent
+	}
+	# influx CSV: head line, then a row "name,time,Default" or without name.
+	my ($row) = grep { /^\S+,\d{4}-\d{2}-\d{2}/ } split( /\n/, $out );
+	if( !$row ) {
+		# without timestamps, influx returns epoch instead: match either
+		($row) = grep { /^\S+\s+\S+/ } split( /\n/, $out );
+	}
+	return ( undef, "unexpected influx output for $m" ) if( !$row );
+	my @cols = split( /,/, $row );
+	return ( undef, "unexpected influx row for $m" ) if( @cols < 2 );
+	my $val = $cols[-1];
+	return ( undef, undef ) if( $val eq '' );
+	return ( $val, undef );
+}
+
+#####################################################
+# The bare Miniserver query. Returns (value, error)
+# Deliberately WITHOUT /all: that is where the Miniserver answers 0
+# for VAR blocks. See issue #163.
+#####################################################
+sub miniserver_bare_value
+{
+	my ($msno, $uuid) = @_;
+	# LoxBerry::IO::mshttp_call2 returns ($body, $status)
+	my ($body, $status) = LoxBerry::IO::mshttp_call2(
+		$msno, "/jdev/sps/io/" . $uuid );
+	if( !$body or !ref($status) or ($status->{code} // '') ne '200' ) {
+		return ( undef, "HTTP " . (ref($status) ? ($status->{code} // '?') : '?') );
+	}
+	my $json = eval { JSON::decode_json( $body ) };
+	if( $@ or !defined $json->{LL}->{value} ) {
+		return ( undef, "unparsable Miniserver response" );
+	}
+	return ( $json->{LL}->{value}, undef );
+}
+
+#####################################################
+# The analysis for one block. Nothing is written.
+# Returns a hashref with the case in plain text and a value snapshot.
+#####################################################
+sub analyse_block
+{
+	my %p = @_;
+	my ($e, $log) = ( $p{block}, $p{log} );
+	my $name = $e->{name} // $e->{measurementname} // $e->{uuid};
+
+	my $result = {
+		name          => $name,
+		measurement   => $e->{measurementname},
+		uuid          => $e->{uuid},
+		msno          => $e->{msno},
+		type_stored   => $e->{type},
+		case          => 'skipped',
+		ms_value      => undef,
+		db_value      => undef,
+		would_write   => undef,
+	};
+
+	# --- true value from the Miniserver -------------------------------
+	my ($msv, $mserr) = miniserver_bare_value( $e->{msno}, $e->{uuid} );
+	if( defined $mserr ) {
+		$result->{case} = 'unreachable';
+		$result->{error} = $mserr;
+		$log->WARN("VarFix '$name': Miniserver not readable ($mserr) - skipped");
+		return $result;
+	}
+	$result->{ms_value} = $msv;
+
+	# --- the value the grabber has written ------------------------------
+	my ($dbv, $dberr) = influx_last_default(
+		measurement => $e->{measurementname}, uuid => $e->{uuid} );
+	if( defined $dberr ) {
+		$result->{case} = 'skipped';
+		$result->{error} = $dberr;
+		$log->WARN("VarFix '$name': InfluxDB query failed ($dberr) - skipped");
+		return $result;
+	}
+	$result->{db_value} = $dbv;
+
+	if( !defined $dbv ) {
+		# No data at all yet - not necessarily a bug, e.g. block added today
+		# while everything works.
+		$result->{case} = 'nodata';
+		$log->INF("VarFix '$name': no data in InfluxDB yet (measurement '$e->{measurementname}' with uuid '$e->{uuid}') - nothing to analyse");
+		return $result;
+	}
+
+	# --- the four cases --------------------------------------------------
+	my $ms_zero = looks_zero( $msv );
+	my $db_zero = looks_zero( $dbv );
+
+	if( $ms_zero && $db_zero ) {
+		$result->{case} = 'trulyzero';
+		$log->INF("VarFix '$name': Miniserver answers 0 AND database holds 0 - if this is wrong, check the Miniserver answer of /jdev/sps/io/$e->{uuid}/all directly; a fix would write nothing.");
+	}
+	elsif( $ms_zero && !$db_zero ) {
+		$result->{case} = 'healthy';
+		$log->OK("VarFix '$name': Miniserver is 0, database holds $dbv - consistent, nothing to repair.");
+	}
+	elsif( !$ms_zero && $db_zero ) {
+		$result->{case} = 'affected';
+		$result->{would_write} = $msv;
+		$log->ERR("VarFix '$name': AFFECTED by issue #163 - Miniserver answers $msv, database holds $dbv. A writing phase would put $msv as the most recent point.");
+	}
+	else {
+		$result->{case} = 'healthy';
+		$log->OK("VarFix '$name': Miniserver answers $msv, database holds $dbv - consistent, nothing to repair.");
+	}
+	return $result;
+}
+
+#####################################################
+# The truth-test for "0" that works on both strings and numbers.
+# strict: numeric-looking only, exactly zero.
+#####################################################
+sub looks_zero
+{
+	my ($v) = @_;
+	return 0 if( !defined $v );
+	return 0 unless( $v =~ /^-?[0-9]+(?:\.[0-9]+)?$/ );
+	return ($v == 0) ? 1 : 0;
+}
+
+1;

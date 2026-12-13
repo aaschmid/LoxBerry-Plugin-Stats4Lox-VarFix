@@ -1,0 +1,10 @@
+#!/bin/bash
+# Runs the VarFix analysis once an hour.
+#
+# Phase 1 (this version) only reads and logs - see bin/varfix.pl. When the
+# writing phase arrives, this line stays and gains its effect through the
+# new plugin version, no crontab change needed.
+#
+# The log lives on the LoxBerry ramdisk and is visible in the plugin's web
+# interface (Logfiles) like every LoxBerry plugin log.
+REPLACELBPBINDIR/varfix.pl >> REPLACELBPLOGDIR/cron_varfix.log 2>&1
