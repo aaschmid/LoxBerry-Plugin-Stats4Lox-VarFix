@@ -17,9 +17,13 @@ set -e
 PTEMPDIR=$1
 PDIR=$3   # Third argument is the plugin installation folder
 
-# Combine with /etc/environment - same convention as the uninstall script
-PLOG=$LBPLOG/$PDIR
-PBIN=$LBPBIN/$PDIR
+# Combine with /etc/environment. LoxBerry exports LBPBIN and LBPLOG to
+# postroot and uninstall scripts (Stats4Lox's own scripts use them the same
+# way) - but the paths are computed defensively: if a LoxBerry version ever
+# omits them, the fallbacks from $LBPHOMEDIR produce the correct locations
+# instead of a garbage path that silently starts nothing.
+PLOG=${LBPLOG:-$LBPHOMEDIR/log/plugins}/$PDIR
+PBIN=${LBPBIN:-$LBPHOMEDIR/bin/plugins}/$PDIR
 
 echo "This is the stats4loxvarfix postroot script."
 

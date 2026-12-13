@@ -23,13 +23,18 @@
 # also the points this plugin wrote; nothing "orphaned" remains.
 #
 # LoxBerry calls this script with the parameters documented in the plugin
-# development guide. This plugin needs none of them - it has no services to
-# stop and no packages to purge.
+# development guide. Only the paths are needed, for the daemon stop below.
+# LBPBIN is exported by LoxBerry; the fallback mirrors postroot.sh so the
+# pkill pattern matches the daemon no matter which LoxBerry version runs.
+PDIR=$3
+PBIN=${LBPBIN:-$LBPHOMEDIR/bin/plugins}/$PDIR
 
 echo "This is the stats4loxvarfix uninstall script."
 
 echo "<INFO> Stopping the analysis daemon."
-pkill -f "bin/varfix.pl" 2>/dev/null \
+# Same exact pattern as postroot.sh uses to stop the daemon - the installed
+# absolute path, not a loose substring.
+pkill -f "$PBIN/varfix.pl" 2>/dev/null \
 	&& echo "<INFO> Daemon stopped." \
 	|| echo "<INFO> Daemon was not running."
 
