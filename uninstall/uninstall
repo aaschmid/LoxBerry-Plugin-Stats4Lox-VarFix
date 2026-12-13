@@ -3,31 +3,38 @@
 #
 # This plugin owns nothing of substance:
 #
+#   - The analysis daemon is a background process started from cron.reboot
+#     and must be killed here - killing it is the ONE thing to do, because
+#     the plugin folder alone does not stop a running process.
 #   - Phase 1 (analysis only) reads two files of the Stats4Lox plugin and
 #     writes one log file. The log lives on the ramdisk and disappears with
 #     the plugin folder; the read files are never touched.
 #   - Its own configuration directory (config/plugins/stats4loxvarfix) holds
 #     at most an optional settings file and goes away with the plugin.
-#   - Any cron entry dies with the plugin's bin/cron folders, there is
-#     nothing in the system crontab.
 #   - It installs no packages, no services, no systemd units, no symlinks
 #     into /etc, no apt sources. Nothing to undo beyond the plugin folder.
 #
 # Order in relation to the Stats4Lox plugin: EITHER order is safe. Removing
-# Stats4Lox first only means this plugin's next run logs "stats.json not
-# found" and exits until it is uninstalled too. Removing VarFix first is
-# recommended anyway - if its writing phase is active, that stops the
-# writes before the database disappears. Once Stats4Lox is gone, its
-# uninstall takes the database with it, necessarily also the points this
-# plugin wrote; nothing "orphaned" remains.
+# Stats4Lox first only means the next analysis cycle logs "stats.json not
+# found" and keeps looping quietly until this plugin is uninstalled too.
+# Removing VarFix first is recommended anyway - if its writing phase is
+# active, that stops the writes before the database disappears. Once
+# Stats4Lox is gone, its uninstall takes the database with it, necessarily
+# also the points this plugin wrote; nothing "orphaned" remains.
 #
 # LoxBerry calls this script with the parameters documented in the plugin
 # development guide. This plugin needs none of them - it has no services to
 # stop and no packages to purge.
 
 echo "This is the stats4loxvarfix uninstall script."
-echo "<INFO> Nothing to stop and nothing to purge: this plugin installs no services and no packages."
-echo "<INFO> Its log file lives on the ramdisk and is removed with the plugin folder."
+
+echo "<INFO> Stopping the analysis daemon."
+pkill -f "bin/varfix.pl" 2>/dev/null \
+	&& echo "<INFO> Daemon stopped." \
+	|| echo "<INFO> Daemon was not running."
+
+echo "<INFO> Nothing else to remove: no services, no packages, no system configuration."
+echo "<INFO> The log file lives on the ramdisk and is removed with the plugin folder."
 echo "<INFO> The InfluxDB database is owned by the Stats4Lox plugin and is NOT touched here -"
 echo "       uninstall Stats4Lox to remove it (that also removes the points VarFix wrote, if any)."
 exit 0

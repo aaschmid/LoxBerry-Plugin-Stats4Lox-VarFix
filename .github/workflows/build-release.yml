@@ -41,9 +41,49 @@ jobs:
 
       - name: Syntax-check the Perl sources
         run: |
+          # perl -c cannot resolve "use LoxBerry::..." - the modules only exist
+          # on a LoxBerry. Instead of skipping the check, minimal stubs are
+          # provided that satisfy the loader and mirror what a real install
+          # provides: the path variables exported into the caller package
+          # (including the compile-time import trick, because the script body
+          # is compiled while the module loads), the LOG* functions exported
+          # by LoxBerry::Log, and the HTTP helper of LoxBerry::IO. The check
+          # then verifies the syntax of OUR code and fails on ours alone.
+          # The heredoc terminators have no leading whitespace because bash
+          # treats them literally at column 0 - only the perl content carries
+          # the YAML indentation, which perl ignores.
+          mkdir -p stubs/LoxBerry
+          cat > stubs/LoxBerry/System.pm <<'EOSTUB'
+          package LoxBerry::System;
+          sub is_enabled { my $v = shift // ''; return ($v =~ /^true$/i) ? 1 : 0 }
+          sub import {
+            my $pkg = caller;
+            no strict 'refs';
+            for my $v (qw(lbpbindir lbpconfigdir lbplogdir lbphtmldir lbcgidir lbptemplatedir lbpdatadir lbhomedir lbsyslogdir)) {
+              *{"${pkg}::${v}"} = \$$v;
+            }
+          }
+          our ($lbpbindir, $lbpconfigdir, $lbplogdir, $lbphtmldir, $lbcgidir, $lbptemplatedir, $lbpdatadir, $lbhomedir, $lbsyslogdir);
+          1;
+EOSTUB
+          cat > stubs/LoxBerry/Log.pm <<'EOSTUB'
+          package LoxBerry::Log;
+          use Exporter 'import';
+          our @EXPORT = qw(LOGSTART LOGEND LOGDEB LOGINF LOGOK LOGWARN LOGERR LOGCRIT);
+          sub new { my $c = shift; return bless {@_}, $c }
+          sub DESTROY {}
+          sub LOGSTART {} sub LOGEND {}
+          sub LOGDEB {} sub LOGINF {} sub LOGOK {} sub LOGWARN {} sub LOGERR {} sub LOGCRIT {}
+          1;
+EOSTUB
+          cat > stubs/LoxBerry/IO.pm <<'EOSTUB'
+          package LoxBerry::IO;
+          sub mshttp_call2 { return ('', {code => 200}) }
+          1;
+EOSTUB
           for f in bin/*.pl bin/libs/*.pm; do
-            perl -c "$f" >/dev/null 2>&1 \
-              || { echo "::error file=$f::perl -c failed"; exit 1; }
+            perl -Istubs -c "$f" >/dev/null 2>&1 \
+              || { echo "::error file=$f::perl -c failed with stubs"; exit 1; }
           done
 
       - name: Build the zip with a top-level folder matching plugin.cfg

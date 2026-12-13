@@ -26,7 +26,7 @@ affected.
 
 | Version | Phase | Writes to InfluxDB? | What it does |
 |---|---|---|---|
-| 0.1.x | Analyse | no | Hourly check of every active VAR block: true value from the Miniserver (bare query) vs. last value in the database. Everything to the log, four explicitly named cases. |
+| 0.1.x | Analyse | no | Check every 5 minutes: true value from the Miniserver (bare query) vs. last value in the database for each active VAR block. Everything to the log, four explicitly named cases. |
 | 0.2.x | Dry run | no | Additionally logs the exact line-protocol point a writing phase WOULD put, per affected block. |
 | 0.3.x | Fix | yes | On an explicit configuration switch, writes the true value into the same series (identical tags incl. `source=grabber`), so graphs see the correct latest point. |
 | 0.4.x | Scrub | destructive | Optional removal of historical zero windows (`DELETE` per time range, preview and `--force` required). Only shipped if wanted. |
@@ -53,11 +53,34 @@ shows `AFFECTED` cases, wait for the next phase or the upstream fix.
 
 ## Uninstall
 
-Trivial by design: stop nothing, purge nothing, the plugin installs no
-services, no packages and no system configuration. Its log lives on the
-ramdisk. The InfluxDB database belongs to Stats4Lox and is not touched here -
-uninstall Stats4Lox to remove it (which also removes the points VarFix wrote,
-if any).
+Trivial by design: stop nothing, purge nothing, no packages. The analysis
+runs as a background daemon started once at boot from cron.reboot, so the
+uninstall script kills that process - that is the one thing to do, since
+removing the plugin folder does not stop a running process. Its log lives on
+the ramdisk and goes away with the folder. The InfluxDB database belongs to
+Stats4Lox and is not touched here - uninstall Stats4Lox to remove it (which
+also removes the points VarFix wrote, if any).
+
+## Plugin updates
+
+A LoxBerry update replaces the plugin files but does not stop the daemon:
+the old process keeps running the previous code from the deleted inode until
+the next reboot. This daemon notices the replacement itself: every cycle
+compares the inode it runs from with the file on disk, and on a mismatch it
+logs a line and re-execs the new code - an update takes effect within five
+minutes, no reboot needed. Today this is only tidiness (the analysis is
+read-only); the day a writing phase ships, the same check is what prevents
+two writers racing on the database.
+
+## Log growth
+
+The log is append-only and written every five minutes (roughly 8 MB a
+month at the current verbosity). On a Raspberry Pi `/opt/loxberry/log/plugins`
+is a tmpfs that is only wiped at boot, so months of uptime could fill it.
+Every cycle therefore caps the file at 5 MB: beyond that, the oldest
+entries are dropped and the recent ones kept, with a truncation marker line
+in the log. The daemon holds no state between cycles, so nothing but
+history is lost.
 
 ## Status
 

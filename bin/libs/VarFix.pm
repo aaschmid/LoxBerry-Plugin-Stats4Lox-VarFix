@@ -105,10 +105,12 @@ sub select_var_blocks
 sub influx_execute
 {
 	my ($sql) = @_;
-	require IPC::Open3;
 	my $bin = "s4linflux";
 	unless( `which $bin 2>/dev/null` ) {
 		$bin = "/opt/loxberry/bin/plugins/$STATS4LOX_FOLDER/s4linflux";
+	}
+	if( !-x $bin ) {
+		return ( undef, "influx client not found ($bin) - is the Stats4Lox plugin installed?" );
 	}
 	# quotemeta, but the wrapper's arguments are plain strings - a shell*
 	# would mangle quotes, so bypass the shell entirely.
@@ -138,7 +140,7 @@ sub influx_last_default
 	my $uuid = $p{uuid} or return ( undef, 'no uuid given' );
 	my $sql = sprintf(
 		q{SELECT "Default" FROM "%s" WHERE "uuid"='%s' ORDER BY "time" DESC LIMIT 1},
-		$m, $uuid );
+		influxql_quote_identifier( $m ), influxql_quote_string( $uuid ) );
 	my ($out, $err) = influx_execute( $sql );
 	return ( undef, $err ) if( $err );
 	if( !$out or $out =~ /no results/i ) {
@@ -177,6 +179,29 @@ sub miniserver_bare_value
 		return ( undef, "unparsable Miniserver response" );
 	}
 	return ( $json->{LL}->{value}, undef );
+}
+
+#####################################################
+# Analyse a list of blocks and count the cases.
+# Returns ( \%counters, \@results ) - the counters are what the summary
+# line of the daemon reports, the results are the per-block snapshots.
+#####################################################
+sub analyse_blocks
+{
+	my %p = @_;
+	my ($blocks, $log) = ( $p{blocks}, $p{log} );
+
+	my %counters = ( total => scalar @{$blocks}, healthy => 0, affected => 0,
+	                 trulyzero => 0, unreachable => 0, skipped => 0, nodata => 0 );
+	my @rows;
+
+	foreach my $b ( @{$blocks} ) {
+		my $r = analyse_block( block => $b, log => $log );
+		push @rows, $r;
+		my $case = $r->{case} // 'skipped';
+		$counters{$case}++ if( exists $counters{$case} );
+	}
+	return ( \%counters, \@rows );
 }
 
 #####################################################
@@ -255,6 +280,42 @@ sub analyse_block
 }
 
 #####################################################
+# Quoting for the two spots of the InfluxQL query that carry values from
+# stats.json: the measurement name (double-quoted identifier) and the uuid
+# (single-quoted string literal).
+#
+# The file is written by the Stats4Lox web interface, so everyone with
+# access to it is already an admin of this machine - the practical exposure
+# is small. But the query is built from that file, and both quoting helpers
+# make the safe form explicit instead of relying on the parser being
+# forgiving. InfluxQL also runs only ONE statement per -execute, so a
+# breakout could never append a second query anyway; this is defence in
+# depth, not a closed gate.
+#
+# Identifiers: double quotes inside a double-quoted identifier are escaped
+# by doubling them (InfluxQL follows SQL here).
+# Strings: InfluxQL string literals know no escape sequences, so a single
+# quote simply ends the literal - the only safe form is to drop the quote
+# characters from the value. A uuid is a hex-with-dashes string and a
+# measurement name is user text; neither legitimately contains a quote.
+#####################################################
+sub influxql_quote_identifier
+{
+	my ($s) = @_;
+	$s //= '';
+	$s =~ s/"/""/g;
+	return $s;
+}
+
+sub influxql_quote_string
+{
+	my ($s) = @_;
+	$s //= '';
+	$s =~ s/'//g;
+	return $s;
+}
+
+#####################################################
 # The truth-test for "0" that works on both strings and numbers.
 # strict: numeric-looking only, exactly zero.
 #####################################################
@@ -262,7 +323,11 @@ sub looks_zero
 {
 	my ($v) = @_;
 	return 0 if( !defined $v );
-	return 0 unless( $v =~ /^-?[0-9]+(?:\.[0-9]+)?$/ );
+	# Also scientific notation: InfluxDB's CSV output prints large and small
+	# floats as 1e+06 or 2.5e-07. Such a value is never zero, so the extended
+	# pattern cannot create an "affected" case that the plain pattern missed
+	# - it only keeps the function honest about what "numeric" means.
+	return 0 unless( $v =~ /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/ );
 	return ($v == 0) ? 1 : 0;
 }
 

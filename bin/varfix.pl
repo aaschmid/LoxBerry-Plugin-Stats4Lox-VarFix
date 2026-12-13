@@ -1,8 +1,10 @@
 #!/usr/bin/perl
 # Stats4Lox VarFix - Phase 1: analyse only, nothing is written.
 #
-# Reads the statistics configuration of the Stats4Lox plugin, selects the
-# Loxone variable blocks (type "Var"), and compares for each of them:
+# Runs as a daemon, started once at boot from cron.reboot, exactly like the
+# services of the Stats4Lox plugin itself. Every five minutes it reads the
+# statistics configuration of the Stats4Lox plugin, selects the Loxone
+# variable blocks (type "Var"), and compares for each of them:
 #
 #   - the true value, read from the Miniserver with a bare query
 #     (/jdev/sps/io/<uuid> WITHOUT /all - see issue #163 of Stats4Lox-NG:
@@ -27,10 +29,14 @@ use JSON;
 use LoxBerry::System;
 use LoxBerry::Log;
 use LoxBerry::IO;
-use Getopt::Long;
 use FindBin qw($Bin);
 use lib "$Bin/libs";
 use VarFix;
+
+# Analysis cadence in seconds. Five minutes like the default interval of the
+# Stats4Lox grabber: whatever the grabber wrote in between, one observation
+# per interval is enough to see the zero pattern.
+my $INTERVAL = 300;
 
 my $log = LoxBerry::Log->new(
 	name => 'VarFix',
@@ -40,42 +46,122 @@ my $log = LoxBerry::Log->new(
 	addtime => 1,
 );
 
-LOGSTART "Stats4Lox VarFix - analysis run";
+# Cap on the log file. /opt/loxberry/log/plugins is a tmpfs on a Raspberry
+# Pi (wiped only at reboot) and on-disk elsewhere - either way, an append-only
+# log written every five minutes grows forever: roughly 8 MB a month, which
+# on a Pi's tmpfs means months of uptime until the filesystem is full. Every
+# cycle therefore checks the size and starts a fresh file beyond the limit,
+# keeping the most recent entries - the daemon has no memory between cycles,
+# so nothing is lost but history.
+# 5 MB is about three weeks of verbose logging; after that the oldest
+# context is gone, which is acceptable for an analysis whose current state
+# is always the last few lines.
+use constant LOG_MAX_BYTES => 5 * 1024 * 1024;
 
-my $stats = VarFix::read_stats( log => $log );
-if( !$stats or !@{ $stats->{loxone} || [] } ) {
-	LOGERR "No usable statistics configuration found - is the Stats4Lox plugin installed and configured?";
-	LOGEND;
-	exit 1;
+sub truncate_log_if_large
+{
+	# Check before the cycle writes its lines, so a capped file never grows
+	# past the limit by more than one cycle.
+	my $size = ( stat( "$lbplogdir/varfix.log" ) )[7] // 0;
+	return if( $size < LOG_MAX_BYTES );
+
+	# Keep the tail: read the last quarter, write it back as the new file.
+	# This runs in the daemon, so a simple open( truncate ) while the same
+	# process holds the log open elsewhere would be racy - but LoxBerry::Log
+	# opens per write, and the only writer is this process. Safe enough, and
+	# the failure mode is only "log not truncated this cycle".
+	my $keep = eval {
+		open( my $fh, '<', "$lbplogdir/varfix.log" ) or die "open: $!\n";
+		seek( $fh, -int( LOG_MAX_BYTES / 4 ), 2 ) or die "seek: $!\n";
+		<$fh>;	# discard the partial line
+		my @lines = <$fh>;
+		close $fh;
+		\@lines;
+	};
+	if( !$keep ) {
+		LOGERR "Could not read the log for truncation: $@";
+		return;
+	}
+	my $out;
+	if( !open( $out, ">", "$lbplogdir/varfix.log" ) ) {
+		LOGERR "Could not truncate the log: $!";
+		return;
+	}
+	print $out "--- log truncated at " . scalar( localtime() ) . " to stay under " . LOG_MAX_BYTES . " bytes ---\n";
+	print $out @{$keep};
+	close $out;
+	LOGINF "Log file exceeded " . LOG_MAX_BYTES . " bytes and was truncated to the most recent entries.";
 }
 
-my @vars = VarFix::select_var_blocks( $stats );
-LOGINF sprintf( "Scanned %d statistics, %d of them are active VAR blocks",
-	scalar @{ $stats->{loxone} }, scalar @vars );
+LOGSTART "Stats4Lox VarFix - analysis daemon";
 
-if( !@vars ) {
-	LOGOK "No active VAR blocks configured - this plugin has nothing to do here.";
-	LOGEND;
-	exit 0;
+# The daemon loop. Nothing before it needs repeating - the modules are
+# loaded once, the Miniserver and the database are asked per cycle.
+#
+# The self-update check: a plugin update replaces the file on disk while
+# this process keeps running the OLD code from the deleted inode - LoxBerry
+# does not stop plugin daemons during an update. Harmless while this plugin
+# only reads and logs, but the same trap would turn into two writers racing
+# on the database the day a writing phase ships. So every cycle compares
+# the inode the process runs from with the one on disk; on a mismatch the
+# running code is obsolete and the process replaces itself with the new
+# file via exec. No root, no install step, and the update takes effect
+# within five minutes instead of at the next reboot.
+my $start_inode = ( stat( $0 ) )[1] // 0;
+
+while( 1 ) {
+	truncate_log_if_large();
+	run_analysis();
+
+	my $disk_inode = ( stat( $0 ) )[1] // 0;
+	if( $start_inode and $disk_inode and $start_inode != $disk_inode ) {
+		LOGWARN "VarFix code on disk has changed (plugin update) - restarting the daemon";
+		LOGEND;
+		exec( $0, @ARGV );
+		# exec never returns on success; if it did fail, exit rather than
+		# keep running obsolete code as a daemon nobody can update.
+		exit 1;
+	}
+
+	sleep( $INTERVAL );
 }
 
-my ($counters, $rows) = VarFix::analyse_blocks( log => $log, blocks => \@vars );
+sub run_analysis
+{
+	my $stats = VarFix::read_stats( log => $log );
+	if( !$stats or !@{ $stats->{loxone} || [] } ) {
+		LOGERR "No usable statistics configuration found - is the Stats4Lox plugin installed and configured?";
+		return;
+	}
 
-# Summary line a user can scan for: the run in one sentence.
-LOGINF sprintf(
-	"Summary: %d VAR blocks checked - %d healthy, %d affected by the zero bug, %d truly zero, %d unreachable, %d skipped",
-	$counters->{total}, $counters->{healthy}, $counters->{affected},
-	$counters->{trulyzero}, $counters->{unreachable}, $counters->{skipped} );
+	my @vars = VarFix::select_var_blocks( $stats );
+	LOGINF sprintf( "Scanned %d statistics, %d of them are active VAR blocks",
+		scalar @{ $stats->{loxone} }, scalar @vars );
 
-if( $counters->{affected} ) {
-	LOGINF "Phase note: a writing phase would requeue the affected blocks with their true value. Nothing was written in this run (analysis only).";
-}
-else {
-	LOGOK "Nothing to repair - the zero bug does not affect this installation at the moment.";
+	if( !@vars ) {
+		LOGOK "No active VAR blocks configured - nothing to analyse.";
+		return;
+	}
+
+	my ($counters, $rows) = VarFix::analyse_blocks( log => $log, blocks => \@vars );
+
+	# Summary line a user can scan for: the run in one sentence.
+	LOGINF sprintf(
+		"Summary: %d VAR blocks checked - %d healthy, %d affected by the zero bug, %d truly zero, %d unreachable, %d skipped",
+		$counters->{total}, $counters->{healthy}, $counters->{affected},
+		$counters->{trulyzero}, $counters->{unreachable}, $counters->{skipped} );
+
+	if( $counters->{affected} ) {
+		LOGINF "Phase note: a writing phase would requeue the affected blocks with their true value. Nothing was written in this run (analysis only).";
+	}
+	elsif( $counters->{healthy} + $counters->{trulyzero} > 0 ) {
+		LOGOK "Nothing to repair - the zero bug does not affect this installation at the moment.";
+	}
+	# Otherwise every block was skipped or had no data: the summary above says
+	# so, an extra all-clear line here would lie about what was actually seen.
 }
 
 LOGEND;
-exit 0;
 
 END {
 	LOGEND if($log);

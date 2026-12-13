@@ -1,0 +1,10 @@
+#!/bin/bash
+# Starts the VarFix analysis daemon once at boot, in the background.
+#
+# Same pattern as the Stats4Lox plugin's own cron.reboot: the loop is inside
+# bin/varfix.pl (sleep 300 between runs), this file only has to launch it.
+# The log lives on the LoxBerry ramdisk and is visible in the plugin's web
+# interface (Logfiles) like every LoxBerry plugin log.
+
+sleep 20
+REPLACELBPBINDIR/varfix.pl >> REPLACELBPLOGDIR/cron_varfix.log 2>&1 &
