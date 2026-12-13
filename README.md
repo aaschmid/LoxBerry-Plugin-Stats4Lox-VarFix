@@ -79,14 +79,19 @@ also removes the points VarFix wrote, if any).
 
 ## Plugin updates
 
+**Autoupdate is on.** The plugin manager checks release.cfg (linked from
+plugin.cfg) and offers updates when a new release is published - the build
+workflow rewrites release.cfg on every publish, so it can never fall behind
+the actual release. Updates install like any LoxBerry plugin update.
+
 A LoxBerry update replaces the plugin files but does not stop the daemon:
 the old process keeps running the previous code from the deleted inode until
 the next reboot. This daemon notices the replacement itself: every cycle
 compares the inode it runs from with the file on disk, and on a mismatch it
 logs a line and re-execs the new code - an update takes effect within five
-minutes, no reboot needed. Today this is only tidiness (the analysis is
-read-only); the day a writing phase ships, the same check is what prevents
-two writers racing on the database.
+minutes, no reboot needed. The fix configuration (fix.json) survives the
+update untouched: it lives in the plugin's config directory, which updates
+do not touch.
 
 ## Log growth
 

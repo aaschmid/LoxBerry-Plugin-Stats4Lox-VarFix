@@ -102,3 +102,31 @@ jobs:
         run: |
           gh release upload "$GITHUB_REF_NAME" \
             "${{ steps.plugin.outputs.folder }}.zip" --clobber
+
+      - name: Update release.cfg for the autoupdate mechanism
+        if: github.event_name == 'release'
+        run: |
+          # LoxBerry's autoupdate reads release.cfg (linked from plugin.cfg
+          # RELEASECFG) and compares its VERSION against the installed plugin.
+          # Rewritten here on every release publish so it can never fall
+          # behind the actual release: version, pinned asset URL, info URL.
+          TAG="${GITHUB_REF_NAME}"
+          cat > release.cfg <<EOCFG
+          [AUTOUPDATE]
+          VERSION=${{ steps.plugin.outputs.version }}
+          ARCHIVEURL=https://github.com/${{ github.repository }}/releases/download/${TAG}/${{ steps.plugin.outputs.folder }}.zip
+          INFOURL=https://github.com/${{ github.repository }}/releases/tag/${TAG}
+          EOCFG
+
+      - name: Commit the updated release.cfg to main
+        if: github.event_name == 'release'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if( git diff --quiet release.cfg ); then
+            echo "release.cfg unchanged - nothing to commit"
+          else
+            git add release.cfg
+            git commit -m "ci: release.cfg for ${GITHUB_REF_NAME}"
+            git push
+          fi
