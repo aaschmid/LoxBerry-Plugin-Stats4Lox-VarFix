@@ -125,18 +125,13 @@ not just get covered, they are removed. InfluxQL cannot delete by field
 value, so the zeros are found by timestamp first and deleted one by one -
 point-exact, never touching the true values next to them.
 
-**Lookback:** by default the scrubbing reaches 30 minutes back per cycle.
-That covers every zero the grabber could have written since the last
-correction, even across a daemon restart. A larger span in `fix.json`
-cleans older history per cycle - useful once, to drain the zero window
-that accumulated before the fix was activated:
-
-```json
-{ "enabled": true, "lookback_minutes": 20160 }
-```
-
-(20160 minutes = 14 days.) Once the historical zeros are gone, remove the
-key or set it back to 30 - the cycle's own zero is always covered. When the upstream grabber is fixed,
+**Lookback:** the scrubbing reaches 30 minutes back per cycle. That covers
+every zero the grabber could have written since the last correction, even
+across a daemon restart - and that is all it needs in steady state. (The
+key `lookback_minutes` in `fix.json` can widen the span once, to drain a
+zero window that accumulated before the fix was activated - e. g.
+`20160` for 14 days - and should be removed again afterwards. Not needed
+on a fresh activation.) When the upstream grabber is fixed,
 the blocks turn `healthy` and the fix writes and deletes nothing by itself
 - it stays installed as a tripwire.
 
