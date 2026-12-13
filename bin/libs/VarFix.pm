@@ -486,9 +486,9 @@ sub fix_affected_blocks
 		# hold both the grabber's 0 and the true value per minute, and every
 		# mean() over a window would be garbage: (0 + 94) / 2 = 47. InfluxQL
 		# cannot DELETE by field value, so the zeros are found by timestamp
-		# first, then deleted one by one. Deletion and correction run in the
-		# same cycle, back to back: what the next analysis reads as the last
-		# value is the true one, not a stale 0.
+		# first, then deleted as ranges over truly contiguous runs. Deletion
+		# and correction run in the same cycle, back to back: what the next
+		# analysis reads as the last value is the true one, not a stale 0.
 		my $deleted = scrub_zeros( measurement => $r->{measurement}, uuid => $uuid, log => $log );
 		$scrubbed += $deleted if( $deleted );
 	}
@@ -516,11 +516,12 @@ sub _rfc3339_to_ns
 # Delete the zero points of one series within the lookback window.
 #
 # InfluxQL's DELETE cannot filter by field value, so the zero timestamps
-# are queried first and deleted one by one. Exact-timestamp DELETEs only:
-# the true value written by this same cycle sits NEXT to the zero in time,
-# never AT the same instant, so a point-exact DELETE cannot touch it. The
-# failure mode of a failed DELETE is a stale zero that the next cycle will
-# try again - never data loss of a true value.
+# are queried first, then deleted as ranges over truly contiguous runs
+# (at most 2 s between zeros - see the comment at the grouping below for
+# why the threshold is a safety property). The failure mode of a failed
+# DELETE is a stale zero that the next cycle will try again - never data
+# loss of a true value, because a range can never reach beyond one
+# grabber point.
 #####################################################
 sub scrub_zeros
 {
@@ -564,31 +565,31 @@ sub scrub_zeros
 	}
 	return 0 if( !@epochs );
 
-	# Range DELETEs over contiguous zero RUNS, not one DELETE per point.
-	# Two reasons, both measured in the live run: the point-exact DELETE
-	# form (time = <ns>ns) failed with exit code 2 on every single point,
-	# and even a working per-point form would have meant ~12000 sequential
-	# calls for the historical window. A range over a run of consecutive
-	# zeros is one call regardless of how many points the run holds.
+	# Range DELETEs over runs of zeros, not one DELETE per point. Two
+	# reasons, both measured in the live run: the point-exact DELETE form
+	# (time = <ns>ns) failed with exit code 2 on every single point, and
+	# even a working per-point form would have meant ~12000 sequential
+	# calls for the historical window.
 	#
-	# The ranges are deliberately WIDENED by one nanosecond on each side:
-	# time >= start AND time <= end would include a neighbour point at
-	# exactly the boundary - the true values this function must never
-	# touch sit right next to the zeros (the grabber writes every minute,
-	# the zeros are every minute), so the bounds must exclude them. The
-	# widening turns the bounds into an open interval around each run:
-	# from just after the last true value before the run to just before
-	# the first true value after it. The run boundaries are the zero
-	# timestamps themselves, and a point exactly at the boundary is one
-	# of the zeros - so widening by one ns and using >= / <= keeps every
-	# zero and excludes every true value, whose timestamps differ by at
-	# least a second from the zeros (they are written at different
-	# seconds by different processes).
+	# A run is zeros that are TRULY CONTIGUOUS - at most 2 seconds apart,
+	# i.e. one grabber write batch. The threshold is a safety property, not
+	# a tunable: the range is widened by one nanosecond on each side, so it
+	# spans (run duration + 2 ns). Consecutive grabber zeros sit exactly
+	# 60 s apart; grouping them would span a whole minute and DELETE the
+	# true value this same cycle wrote between them (found in review,
+	# geometry confirmed against the live timestamps). With the 2 s gap a
+	# range can never reach beyond one grabber point, and the true values
+	# written seconds away are outside by construction. Cost: a historical
+	# drain needs one DELETE per zero - one-time, acceptable.
+	#
+	# The widened bounds are still needed for the single-point case: the
+	# DELETE must cover the zero at the boundary even when the neighbouring
+	# true value shares the same second boundary minus 1 ns.
 	my @runs;   # each: [ start_ns, end_ns, point_count ]
 	my ($run_start, $run_prev, $run_count);
 	foreach my $ns ( sort { $a <=> $b } @epochs ) {
-		if( defined $run_prev and $ns - $run_prev <= 60_000_000_000 ) {
-			$run_prev = $ns;        # same run (<= 60 s gap between zeros)
+		if( defined $run_prev and $ns - $run_prev <= 2_000_000_000 ) {
+			$run_prev = $ns;        # same write batch (<= 2 s gap)
 			$run_count++;
 		}
 		else {
