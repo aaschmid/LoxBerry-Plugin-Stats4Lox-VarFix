@@ -214,15 +214,29 @@ sub influx_last_default
 	if( !$out or $out =~ /no results/i ) {
 		return ( undef, undef );   # series exists but empty, or absent
 	}
-	# influx CSV: head line, then a row "name,time,Default" or without name.
-	my ($row) = grep { /^\S+,\d{4}-\d{2}-\d{2}/ } split( /\n/, $out );
-	if( !$row ) {
-		# without timestamps, influx returns epoch instead: match either
-		($row) = grep { /^\S+\s+\S+/ } split( /\n/, $out );
+
+	# Parse the CSV the influx CLI prints for -execute:
+	#
+	#   name,time,Default
+	#   Außenluftfeuchtigkeit,2026-12-13T22:29:00Z,0
+	#
+	# Split into lines, drop the header, take the LAST data line (LIMIT 1
+	# means there is exactly one) and read the value from its last column.
+	# Deliberately tolerant about the timestamp shape and about how many
+	# columns the header names: what matters is that the line has a value in
+	# the last position. Everything unparseable is reported WITH the raw
+	# output - the first live run skipped all seven blocks with an opaque
+	# "unexpected influx row", and only the raw output could have said why.
+	my @lines = grep { /\S/ } split( /\r?\n/, $out );
+	my @data = grep { !/^name,/ } @lines;      # drop the CSV header
+	if( !@data ) {
+		return ( undef, "unexpected influx output for $m: " . join( ' | ', map { substr( $_, 0, 80 ) } @lines ) );
 	}
-	return ( undef, "unexpected influx output for $m" ) if( !$row );
-	my @cols = split( /,/, $row );
-	return ( undef, "unexpected influx row for $m" ) if( @cols < 2 );
+	my $row = $data[-1];
+	my @cols = split( /,/, $row, -1 );
+	if( @cols < 2 ) {
+		return ( undef, "unexpected influx row for $m: " . substr( $row, 0, 80 ) );
+	}
 	my $val = $cols[-1];
 	return ( undef, undef ) if( $val eq '' );
 	return ( $val, undef );
