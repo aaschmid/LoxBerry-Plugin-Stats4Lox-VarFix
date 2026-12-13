@@ -26,7 +26,7 @@ affected.
 
 | Version | Phase | Writes to InfluxDB? | What it does |
 |---|---|---|---|
-| 0.1.x | Analyse | no | Check every minute (temporary while the bug is observed; the plan reverts to 5 minutes after the analysis phase): true value from the Miniserver (bare query) vs. last value in the database for each selected block. Everything to the log, four explicitly named cases. |
+| 0.1.x | Analyse | no | Check every 5 minutes: true value from the Miniserver (bare query) vs. last value in the database for each selected block. Everything to the log, four explicitly named cases. |
 | 0.2.x | Dry run | no | Additionally logs the exact line-protocol point a writing phase WOULD put, per affected block - mirroring the grabber's point shape (same tags, `source=grabber`), so the write lands in the same series. |
 | 0.3.x | Fix | yes | **Shipped in 0.3.0.** Writes the true value into the same series (identical tags incl. `source=grabber`) for every AFFECTED block. Gated by a configuration file that must be created by hand; missing or false means dry-run. Failed writes retry next cycle; five in a row suspend that block's writes for 10 minutes. |
 | 0.4.x | Scrub | destructive | Optional removal of historical zero windows (`DELETE` per time range, preview and `--force` required). Only shipped if wanted. |
@@ -90,16 +90,15 @@ two writers racing on the database.
 
 ## Log growth
 
-The log is append-only and written every minute while the bug is being
-observed (roughly 40 MB a month at the current verbosity - the five-minute
-cadence of the original plan would have been 8 MB). On a Raspberry Pi
-`/opt/loxberry/log/plugins` is a tmpfs that is only wiped at boot, so weeks
-of uptime could fill it. Every cycle therefore caps the file at 5 MB:
+The log is append-only and written every five minutes (roughly 8 MB a
+month at the current verbosity). On a Raspberry Pi
+`/opt/loxberry/log/plugins` is a tmpfs that is only wiped at boot, so
+months of uptime could fill it. Every cycle therefore caps the file at 5 MB:
 beyond that, the oldest entries are dropped and the recent ones kept, with
 a truncation marker line in the log. The daemon holds no state between
 cycles, so nothing but history is lost. When the cadence returns to five
 minutes after the analysis phase, growth drops back to ~8 MB a month and
-the cap holds roughly three weeks of history.
+the cap holds roughly three weeks of history. (The one-minute observation cadence was a temporary measure while the fix was being verified; the revert to five minutes is done.)
 
 ## Activating the fix (Phase 3)
 
