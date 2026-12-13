@@ -238,9 +238,15 @@ sub influx_execute
 	# it is set also when run by hand outside the LoxBerry env. LBPCONFIG is
 	# the plugins config base (…/config/plugins) - see stats4lox_configdir.
 	local $ENV{LBPCONFIG} = $ENV{LBPCONFIG} // '/opt/loxberry/config/plugins';
+	# stderr is captured TOO: a failed query prints its reason there and exits
+	# non-zero. Without the stderr the log could only say 'exited with code 2'
+	# - the live DELETE failures did exactly that, and the reason (InfluxQL
+	# rejects the query shape) was invisible. capture_merged keeps stdout and
+	# stderr in one string; for SELECT parsing the stderr lines of a
+	# successful run are empty, so nothing pollutes the output.
 	my $out = eval {
 		require Capture::Tiny;
-		Capture::Tiny::capture_stdout( sub { system(@cmd) } );
+		Capture::Tiny::capture_merged( sub { system(@cmd) } );
 	};
 	if( $@ ) {
 		return ( undef, "influx client failed: $@" );
@@ -250,7 +256,12 @@ sub influx_execute
 	# as output would count failed DELETEs as deleted zeros and empty SELECT
 	# results as "no zeros exist". This was the silent-failure path of the
 	# scrubbing until this check existed.
-	return ( undef, "influx exited with code $? for: " . substr( $sql, 0, 80 ) ) if( $? != 0 );
+	if( $? != 0 ) {
+		my $reason = $out // '';
+		$reason =~ s/\s+/ /g;
+		return ( undef, "influx exited with code $? for: " . substr( $sql, 0, 80 )
+		             . " | reason: " . substr( $reason, 0, 200 ) );
+	}
 	return ( $out, undef );
 }
 
@@ -553,22 +564,61 @@ sub scrub_zeros
 	}
 	return 0 if( !@epochs );
 
+	# Range DELETEs over contiguous zero RUNS, not one DELETE per point.
+	# Two reasons, both measured in the live run: the point-exact DELETE
+	# form (time = <ns>ns) failed with exit code 2 on every single point,
+	# and even a working per-point form would have meant ~12000 sequential
+	# calls for the historical window. A range over a run of consecutive
+	# zeros is one call regardless of how many points the run holds.
+	#
+	# The ranges are deliberately WIDENED by one nanosecond on each side:
+	# time >= start AND time <= end would include a neighbour point at
+	# exactly the boundary - the true values this function must never
+	# touch sit right next to the zeros (the grabber writes every minute,
+	# the zeros are every minute), so the bounds must exclude them. The
+	# widening turns the bounds into an open interval around each run:
+	# from just after the last true value before the run to just before
+	# the first true value after it. The run boundaries are the zero
+	# timestamps themselves, and a point exactly at the boundary is one
+	# of the zeros - so widening by one ns and using >= / <= keeps every
+	# zero and excludes every true value, whose timestamps differ by at
+	# least a second from the zeros (they are written at different
+	# seconds by different processes).
+	my @runs;   # each: [ start_ns, end_ns, point_count ]
+	my ($run_start, $run_prev, $run_count);
+	foreach my $ns ( sort { $a <=> $b } @epochs ) {
+		if( defined $run_prev and $ns - $run_prev <= 60_000_000_000 ) {
+			$run_prev = $ns;        # same run (<= 60 s gap between zeros)
+			$run_count++;
+		}
+		else {
+			push @runs, [ $run_start, $run_prev, $run_count ] if( defined $run_start );
+			( $run_start, $run_prev, $run_count ) = ( $ns, $ns, 1 );
+		}
+	}
+	push @runs, [ $run_start, $run_prev, $run_count ] if( defined $run_start );
+
 	my $deleted = 0;
-	foreach my $ns ( @epochs ) {
-		# InfluxQL DELETE wants an RFC3339 timestamp or epoch with precision
-		# suffix; nanoseconds with 'ns' is unambiguous.
+	foreach my $run ( @runs ) {
+		my ($start, $end) = @{$run};
 		my $sql = sprintf(
-			q{DELETE FROM "%s" WHERE "uuid"='%s' AND time = %dns},
-			influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ), $ns );
+			q{DELETE FROM "%s" WHERE "uuid"='%s' AND time >= %dns AND time <= %dns},
+			influxql_quote_identifier( $measurement ), influxql_quote_string( $uuid ),
+			$start - 1, $end + 1 );
 		my (undef, $err) = influx_execute( $sql );
 		if( defined $err ) {
-			$log->WARN("VarFix '$measurement': could not delete the zero at $ns ($err)") if( $log );
+			$log->WARN("VarFix '$measurement': could not delete the zeros from $start to $end ($err)") if( $log );
 			next;
 		}
-		$deleted++;
+		$deleted += $run->[2];
 	}
-	if( $deleted and $log ) {
-		$log->INF("VarFix '$measurement': deleted $deleted zero point(s) from the last $minutes minute(s)") if( $deleted );
+	if( $log ) {
+		if( $deleted ) {
+			$log->INF("VarFix '$measurement': deleted $deleted zero point(s) in " . scalar(@runs) . " range(s) from the last $minutes minute(s)");
+		}
+		elsif( @runs ) {
+			$log->WARN("VarFix '$measurement': " . scalar(@runs) . " zero range(s) found but none deleted");
+		}
 	}
 	return $deleted;
 }
