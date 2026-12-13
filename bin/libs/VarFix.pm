@@ -29,8 +29,19 @@ our $STATS4LOX_FOLDER = 'stats4lox';
 #####################################################
 sub stats4lox_configdir
 {
-	# LoxBerry: config lives under /opt/loxberry/config/plugins/<folder>
-	return "$LoxBerry::System::lbpconfigdir/$STATS4LOX_FOLDER";
+	# Careful: $LoxBerry::System::lbpconfigdir is THIS plugin's own config
+	# directory (…/plugins/stats4loxvarfix) - the first live run proved it
+	# (looked for …/stats4loxvarfix/stats4lox/stats.json). The Stats4Lox
+	# plugin is a SIBLING, so the path is built from the config base:
+	#   $lbhomedir/config/plugins/stats4lox
+	# The environment variable LBPCONFIG is exactly that base - it is what
+	# the s4linflux wrapper and the uninstall script use - so it takes
+	# precedence when set (daemon started from cron, where LoxBerry exports
+	# it), and lbhomedir + /config is the fallback when run by hand.
+	my $base = $ENV{LBPCONFIG}
+	        // ($LoxBerry::System::lbhomedir ? "$LoxBerry::System::lbhomedir/config" : undef)
+	        // '/opt/loxberry/config';
+	return "$base/plugins/$STATS4LOX_FOLDER";
 }
 
 sub stats4lox_statsfile
