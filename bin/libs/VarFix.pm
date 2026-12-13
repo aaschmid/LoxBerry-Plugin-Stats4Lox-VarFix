@@ -92,8 +92,22 @@ sub read_stats
 
 #####################################################
 # Select the blocks this plugin cares about
-# Type must match 'Var' case-insensitively; grabber stores 'VAR' or 'Var'
-# depending on where the type came from, and uc() covers both.
+#
+# By TYPE, from a configurable list. The first draft matched exactly 'Var',
+# the type measured in issue #163 - and the very first live run disproved
+# that narrow gate: the reporting installation's affected block is a
+# 'HItcOut' (a Loxone climate output block, newer than the language files)
+# with the same zero-on-/all behaviour. The affected set is a property of
+# the Miniserver firmware, not of one type name, so the list is
+# configurable and ships with the two measured types. A user extends it by
+# putting one type name per line into
+#
+#   config/plugins/stats4loxvarfix/types.txt
+#
+# (case-insensitive, comments with #, the file is optional). The list is
+# read once per analysis cycle - cheap, and a changed file takes effect
+# without restarting the daemon.
+#
 # Returns a list of hashrefs.
 #####################################################
 sub select_var_blocks
@@ -101,14 +115,51 @@ sub select_var_blocks
 	my ($stats) = @_;
 	return () if( ref($stats) ne 'HASH' or ref($stats->{loxone}) ne 'ARRAY' );
 
+	my %wanted = map { uc($_) => 1 } affected_types();
+
 	my @out;
 	foreach my $e ( @{ $stats->{loxone} } ) {
 		next if( !defined $e->{msno} or !defined $e->{uuid} or !defined $e->{measurementname} );
 		next if( !_enabled( $e->{active} ) );
-		next if( uc( $e->{type} // '' ) ne 'VAR' );
+		next if( !$wanted{ uc( $e->{type} // '' ) } );
 		push @out, $e;
 	}
 	return @out;
+}
+
+#####################################################
+# The affected types: the shipped default plus the optional user file
+#####################################################
+sub affected_types
+{
+	# Both are measured against the same Miniserver:
+	#   Var      Loxone variables, issue #163, /all answers 0.0 while the
+	#            bare query returns 95.0
+	#   HItcOut  climate output block, same installation, /all answers
+	#            0.0° while the bare query returns 21.4°
+	my @types = ( 'Var', 'HItcOut' );
+
+	my $file = own_types_file();
+	if( defined $file and -f $file ) {
+		if( open( my $fh, '<', $file ) ) {
+			while( my $line = <$fh> ) {
+				$line =~ s/#.*//;              # comments
+				$line =~ s/^\s+|\s+$//g;       # trim
+				next if( $line eq '' );
+				push @types, $line;
+			}
+			close $fh;
+		}
+	}
+	return @types;
+}
+
+# This plugin's own config dir - where an optional types.txt lives.
+sub own_types_file
+{
+	# $LoxBerry::System::lbpconfigdir is THIS plugin's config dir
+	# (…/config/plugins/stats4loxvarfix), which is exactly right here.
+	return "$LoxBerry::System::lbpconfigdir/types.txt";
 }
 
 #####################################################

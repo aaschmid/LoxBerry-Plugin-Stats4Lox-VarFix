@@ -46,10 +46,21 @@ shows `AFFECTED` cases, wait for the next phase or the upstream fix.
   through the `s4linflux` wrapper that Stats4Lox ships. If Stats4Lox is
   missing or was removed, every run logs so and exits quietly - nothing to
   break.
-- **Only VAR blocks.** Other block types with zero problems (VirtualOutCmd,
-  see the issue comments) are NOT touched. See the analysis in the issue for
-  why: a bare query on those is possibly a write (#143), and that risk is not
-  taken here.
+- **Only measured block types.** The analysis selects blocks by type from a
+  shipped list: `Var` (Loxone variables, issue #163) and `HItcOut` (climate
+  output block - the very first live run showed the same zero-on-`/all`
+  behaviour there, so the original VAR-only gate was too narrow). Other
+  block types with zero problems (`VirtualOutCmd`, see the issue comments)
+  are deliberately NOT in the list: a bare query on those is possibly a
+  write (#143), and that risk is not taken. If your installation shows the
+  zero pattern on another type, add it - one type name per line, comments
+  with `#` - to
+
+  ```
+  /opt/loxberry/config/plugins/stats4loxvarfix/types.txt
+  ```
+
+  and the next analysis cycle (no restart needed) includes it.
 
 ## Uninstall
 
