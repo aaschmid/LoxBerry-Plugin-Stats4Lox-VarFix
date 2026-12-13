@@ -59,6 +59,38 @@ sub stats4lox_credfile
 	return stats4lox_configdir() . "/cred.json";
 }
 
+sub stats4lox_config_json
+{
+	return stats4lox_configdir() . "/stats4lox.json";
+}
+
+#####################################################
+# The InfluxDB database Stats4Lox writes into.
+# Its configuration file stats4lox.json holds influx.influxdatabase;
+# the default matches Globals.pm of the Stats4Lox plugin.
+#####################################################
+sub influx_database_name
+{
+	my $file = stats4lox_config_json();
+	if( -f $file ) {
+		my $raw = eval {
+			open( my $fh, '<', $file ) or die "$!\n";
+			local $/;
+			my $s = <$fh>;
+			close $fh;
+			$s;
+		};
+		if( defined $raw and !$@ ) {
+			my $cfg = eval { JSON::decode_json( $raw ) };
+			if( ref($cfg) eq 'HASH' and defined $cfg->{influx}->{influxdatabase}
+				and $cfg->{influx}->{influxdatabase} ne '' ) {
+				return $cfg->{influx}->{influxdatabase};
+			}
+		}
+	}
+	return 'stats4lox';
+}
+
 #####################################################
 # Read stats.json of the Stats4Lox plugin
 # Returns a hashref like the file itself: { loxone => [...] }
@@ -179,9 +211,13 @@ sub influx_execute
 	if( !-x $bin ) {
 		return ( undef, "influx client not found ($bin) - is the Stats4Lox plugin installed?" );
 	}
-	# quotemeta, but the wrapper's arguments are plain strings - a shell*
-	# would mangle quotes, so bypass the shell entirely.
-	my @cmd = ( $bin, '-ssl', '-unsafeSsl', '-execute', $sql );
+	# The wrapper passes user and password but NO database - its callers pass
+	# one themselves (s4l_backup.pl: "-database ..." before -execute). Without
+	# it the CLI answers every query with "database name required". The name
+	# comes from stats4lox's own configuration, default "stats4lox".
+	my $database = influx_database_name();
+	my @cmd = ( $bin, '-ssl', '-unsafeSsl', '-database', $database,
+	            '-execute', $sql );
 	# s4linflux is a bash script reading credentials from its plugin's config:
 	# it needs $LBPCONFIG, which the LoxBerry environment provides. Make sure
 	# it is set also when run by hand outside the LoxBerry env. LBPCONFIG is
