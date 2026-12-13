@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!--
+    Stats4Lox VarFix icon: a broken (zero) line being repaired into a real
+    signal. The dashed flat segment is the grabber's zero phase, the solid
+    rising line is the corrected value, the dot marks the handover.
+  -->
+  <rect width="512" height="512" rx="96" fill="#2d5016"/>
+  <rect x="48" y="48" width="416" height="416" rx="72" fill="none" stroke="#8bc34a" stroke-width="16"/>
+  <!-- zero phase: dashed flat line at the bottom -->
+  <path d="M 96 400 L 256 400" stroke="#c5e1a5" stroke-width="28"
+        stroke-dasharray="36 28" fill="none" stroke-linecap="round"/>
+  <!-- the break: small x at the handover point -->
+  <path d="M 244 386 L 268 414 M 268 386 L 244 414" stroke="#ff8a65" stroke-width="20" stroke-linecap="round"/>
+  <!-- corrected signal: rising curve -->
+  <path d="M 268 400 C 330 400 400 330 416 160" stroke="#aed581" stroke-width="28"
+        fill="none" stroke-linecap="round"/>
+  <!-- endpoint dot -->
+  <circle cx="416" cy="160" r="34" fill="#aed581"/>
+</svg>
