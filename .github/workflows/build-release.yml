@@ -104,7 +104,13 @@ jobs:
             "${{ steps.plugin.outputs.folder }}.zip" --clobber
 
       - name: Update release.cfg for the autoupdate mechanism
-        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Runs on release publish AND on manual dispatch - the dispatch is
+        # the repair path when a release.cfg commit failed (e. g. the
+        # detached-HEAD push that once failed); without it a stale
+        # release.cfg would sit on main until the NEXT release.
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         run: |
           # LoxBerry's autoupdate reads release.cfg (linked from plugin.cfg
           # RELEASECFG) and compares its VERSION against the installed plugin.
@@ -114,7 +120,15 @@ jobs:
           # lesson earlier in this same file: an indented terminator does not
           # match (<< needs column 0), and the YAML indentation would end up
           # in the file, making [AUTOUPDATE] unparsable.
-          TAG="${GITHUB_REF_NAME}"
+          # On dispatch GITHUB_REF_NAME is the BRANCH ("main"), not a tag -
+          # the pinned URL would point at .../download/main/... and 404. The
+          # repair therefore uses the latest release's tag.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG=$(gh release list --repo "${{ github.repository }}" --limit 1 --json tagName --jq '.[0].tagName')
+            echo "dispatch repair: using latest release tag $TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
           printf '%s\n' \
             '[AUTOUPDATE]' \
             "VERSION=${{ steps.plugin.outputs.version }}" \
@@ -123,7 +137,7 @@ jobs:
           cat release.cfg
 
       - name: Commit the updated release.cfg to main
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
