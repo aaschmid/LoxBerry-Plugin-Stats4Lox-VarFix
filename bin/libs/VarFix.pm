@@ -151,7 +151,11 @@ sub select_var_blocks
 
 	my @out;
 	foreach my $e ( @{ $stats->{loxone} } ) {
-		next if( !defined $e->{msno} or !defined $e->{uuid} or !defined $e->{measurementname} );
+		next if( !defined $e->{msno} or !defined $e->{uuid} );
+		# measurementname is the measurement the fix would write into - an empty
+		# one passes defined() but makes dryrun_line return undef later: the
+		# block would count as affected yet log no line. Treated as missing.
+		next if( !defined $e->{measurementname} or $e->{measurementname} eq '' );
 		next if( !_enabled( $e->{active} ) );
 		next if( !$wanted{ uc( $e->{type} // '' ) } );
 		push @out, $e;
@@ -476,6 +480,13 @@ sub dryrun_line
 {
 	my ($e, $value) = @_;
 	return undef if( !defined $value );
+	# Only numbers go into a field. The analysis gates the affected case on a
+	# numeric value already, but that coupling is implicit - if looks_zero or
+	# the Miniserver answer ever changes, this here is the last line of
+	# defence before an invalid line protocol would be built. A non-number
+	# makes the dry run fail VISIBLY (no line logged) instead of Phase 3
+	# failing at write time.
+	return undef unless( $value =~ /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/ );
 
 	my $m = $e->{measurementname} // '';
 	return undef if( $m eq '' );
@@ -485,7 +496,13 @@ sub dryrun_line
 	push @tags, "source=grabber";
 	for my $k (qw(name description uuid type category room msno)) {
 		my $v = $e->{$k};
-		next if( !defined $v or $v eq '' );
+		# Truthiness, not defined-and-nonempty: the grabber composes its tags
+		# with "if ($results->{$k})" - a value of "0" would be SKIPPED by the
+		# grabber. Parity means parity: the same value must be skipped here,
+		# or the series would differ by one tag. (In practice msno is never 0
+		# and no type is "0" - but the check mirrors the grabber, not what
+		# should be.)
+		next if( !$v );
 		$v =~ s/([ ,])/\\$1/g;
 		push @tags, "$k=$v";
 	}

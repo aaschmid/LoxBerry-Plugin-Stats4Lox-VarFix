@@ -149,11 +149,13 @@ sub run_analysis
 
 	my ($counters, $rows) = VarFix::analyse_blocks( log => $log, blocks => \@vars );
 
-	# Summary line a user can scan for: the run in one sentence.
+	# Summary line a user can scan for: the run in one sentence. All counters
+	# are listed so they sum to the total - a missing case (nodata) made the
+	# numbers not add up, which reads like blocks vanished.
 	LOGINF sprintf(
-		"Summary: %d VAR blocks checked - %d healthy, %d affected by the zero bug, %d truly zero, %d unreachable, %d skipped",
+		"Summary: %d blocks checked - %d healthy, %d affected by the zero bug, %d truly zero, %d no data yet, %d unreachable, %d skipped",
 		$counters->{total}, $counters->{healthy}, $counters->{affected},
-		$counters->{trulyzero}, $counters->{unreachable}, $counters->{skipped} );
+		$counters->{trulyzero}, $counters->{nodata}, $counters->{unreachable}, $counters->{skipped} );
 
 	if( $counters->{affected} ) {
 		LOGINF "Phase note: DRY-RUN (Phase 2). The exact line protocol a write would put is logged per affected block above - still nothing is written. The write phase (Phase 3) executes exactly these lines, gated by its own configuration switch.";

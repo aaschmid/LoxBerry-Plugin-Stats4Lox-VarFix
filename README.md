@@ -26,12 +26,17 @@ affected.
 
 | Version | Phase | Writes to InfluxDB? | What it does |
 |---|---|---|---|
-| 0.1.x | Analyse | no | Check every minute: true value from the Miniserver (bare query) vs. last value in the database for each selected block. Everything to the log, four explicitly named cases. |
+| 0.1.x | Analyse | no | Check every minute (temporary while the bug is observed; the plan reverts to 5 minutes after the analysis phase): true value from the Miniserver (bare query) vs. last value in the database for each selected block. Everything to the log, four explicitly named cases. |
 | 0.2.x | Dry run | no | Additionally logs the exact line-protocol point a writing phase WOULD put, per affected block - mirroring the grabber's point shape (same tags, `source=grabber`), so the write lands in the same series. |
 | 0.3.x | Fix | yes | On an explicit configuration switch, writes the true value into the same series (identical tags incl. `source=grabber`), so graphs see the correct latest point. |
 | 0.4.x | Scrub | destructive | Optional removal of historical zero windows (`DELETE` per time range, preview and `--force` required). Only shipped if wanted. |
 
-Install version 0.1, let it run a day or two, check the log. If it says
+Install the current version, let it run, check the log. The dry-run lines
+are the executable specification of the fix phase - before Phase 3 ships,
+compare ONE of them against the actual series tags in InfluxDB (Grafana →
+panel → inspect → raw data, or `SHOW TAG VALUES`), because tag parity is
+the whole premise of the fix: if a tag differs, the write would silently
+open a second series instead of continuing the curve. If the log says
 "nothing to repair", the bug does not affect you and you can uninstall. If it
 shows `AFFECTED` cases, wait for the next phase or the upstream fix.
 
@@ -85,13 +90,16 @@ two writers racing on the database.
 
 ## Log growth
 
-The log is append-only and written every five minutes (roughly 8 MB a
-month at the current verbosity). On a Raspberry Pi `/opt/loxberry/log/plugins`
-is a tmpfs that is only wiped at boot, so months of uptime could fill it.
-Every cycle therefore caps the file at 5 MB: beyond that, the oldest
-entries are dropped and the recent ones kept, with a truncation marker line
-in the log. The daemon holds no state between cycles, so nothing but
-history is lost.
+The log is append-only and written every minute while the bug is being
+observed (roughly 40 MB a month at the current verbosity - the five-minute
+cadence of the original plan would have been 8 MB). On a Raspberry Pi
+`/opt/loxberry/log/plugins` is a tmpfs that is only wiped at boot, so weeks
+of uptime could fill it. Every cycle therefore caps the file at 5 MB:
+beyond that, the oldest entries are dropped and the recent ones kept, with
+a truncation marker line in the log. The daemon holds no state between
+cycles, so nothing but history is lost. When the cadence returns to five
+minutes after the analysis phase, growth drops back to ~8 MB a month and
+the cap holds roughly three weeks of history.
 
 ## Status
 
