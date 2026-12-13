@@ -696,12 +696,17 @@ sub analyse_block
 		# source=grabber) so both land in the same series - see dryrun_line().
 		my $line = dryrun_line( $e, $msv );
 		$result->{dryrun_line} = $line;
-		$log->ERR("VarFix '$name': AFFECTED by issue #163 - Miniserver answers $msv, database holds $dbv.");
-		# The line itself is logged in the dry run (the executable specification)
-		# and only mentioned as a pointer when the fix is active - fix_enabled
-		# is not known here, so varfix.pl decides which label fits. Keep this
-		# module free of the mode decision.
-		$log->INF("VarFix '$name': would write line protocol: $line") if( defined $line );
+		# INF, not ERR: the affected state is the normal condition of this
+		# plugin while the upstream grabber is unfixed - it is what the plugin
+		# EXISTS for, and painting it red every cycle devalued the log's real
+		# errors (the review put it as 'ERROR is a bit over the top'). An
+		# actually failing write is an ERR; this state is an observation.
+		$log->INF("VarFix '$name': AFFECTED by issue #163 - Miniserver answers $msv, database holds $dbv.");
+		# The line protocol is DEBUG material: it is the executable
+		# specification of the write, useful while verifying the fix, noise
+		# once it runs. LoxBerry loglevel 6 shows it, the default level 3
+		# hides it.
+		$log->DEB("VarFix '$name': would write line protocol: $line") if( defined $line );
 	}
 	else {
 		$result->{case} = 'healthy';
