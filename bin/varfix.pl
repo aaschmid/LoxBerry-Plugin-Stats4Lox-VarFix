@@ -138,7 +138,7 @@ sub run_analysis
 		return;
 	}
 
-	my @vars = VarFix::select_var_blocks( $stats );
+	my @vars = VarFix::select_var_blocks( $stats, $log );
 	LOGINF sprintf( "Scanned %d statistics, %d of them are active VAR blocks",
 		scalar @{ $stats->{loxone} }, scalar @vars );
 

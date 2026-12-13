@@ -144,10 +144,10 @@ sub read_stats
 #####################################################
 sub select_var_blocks
 {
-	my ($stats) = @_;
+	my ($stats, $log) = @_;
 	return () if( ref($stats) ne 'HASH' or ref($stats->{loxone}) ne 'ARRAY' );
 
-	my %wanted = map { uc($_) => 1 } affected_types();
+	my %wanted = map { uc($_) => 1 } affected_types( $log );
 
 	my @out;
 	foreach my $e ( @{ $stats->{loxone} } ) {
@@ -168,6 +168,7 @@ sub select_var_blocks
 #####################################################
 sub affected_types
 {
+	my ($log) = @_;
 	# Both are measured against the same Miniserver:
 	#   Var      Loxone variables, issue #163, /all answers 0.0 while the
 	#            bare query returns 95.0
@@ -182,6 +183,12 @@ sub affected_types
 				$line =~ s/#.*//;              # comments
 				$line =~ s/^\s+|\s+$//g;       # trim
 				next if( $line eq '' );
+				# Purely informational, but the user should see it: a type on
+				# this list gets BARE-queried every cycle, and on some types
+				# (VirtualOutCmd, see issue #143) that can WRITE to the
+				# Miniserver. Shipped defaults are measured safe; an added
+				# one is the user's own responsibility, so it says so.
+				$log->WARN("VarFix types.txt adds '$line' - its blocks are queried WITHOUT /all every cycle, and on some block types that can WRITE to the Miniserver (issue #143 of Stats4Lox-NG). Only add types you know are safe to read bare.") if( $log );
 				push @types, $line;
 			}
 			close $fh;
@@ -486,7 +493,7 @@ sub dryrun_line
 	# defence before an invalid line protocol would be built. A non-number
 	# makes the dry run fail VISIBLY (no line logged) instead of Phase 3
 	# failing at write time.
-	return undef unless( $value =~ /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/ );
+	return undef unless( _is_number( $value ) );
 
 	my $m = $e->{measurementname} // '';
 	return undef if( $m eq '' );
@@ -511,15 +518,27 @@ sub dryrun_line
 }
 
 #####################################################
+#####################################################
+# Is this a plain or scientific-notation number?
+# One definition of "number" for the whole module: the dry run's field
+# validation and the analysis's zero test must never disagree about what a
+# value is, so both use this. InfluxDB's CSV output prints large and small
+# floats in scientific notation (1e+06, 2.5e-07) - such a value is never
+# zero, so the extended pattern cannot create an "affected" case that a
+# plain pattern would have missed; it only keeps the definition honest.
+#####################################################
+sub _is_number
+{
+	my ($v) = @_;
+	return 0 if( !defined $v );
+	return $v =~ /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/ ? 1 : 0;
+}
+
 sub looks_zero
 {
 	my ($v) = @_;
 	return 0 if( !defined $v );
-	# Also scientific notation: InfluxDB's CSV output prints large and small
-	# floats as 1e+06 or 2.5e-07. Such a value is never zero, so the extended
-	# pattern cannot create an "affected" case that the plain pattern missed
-	# - it only keeps the function honest about what "numeric" means.
-	return 0 unless( $v =~ /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/ );
+	return 0 unless( _is_number( $v ) );
 	return ($v == 0) ? 1 : 0;
 }
 
