@@ -33,6 +33,15 @@ use FindBin qw($Bin);
 use lib "$Bin/libs";
 use VarFix;
 
+# Leave any working directory behind us. postroot starts the daemon with an
+# inherited CWD that may be the installer's temp upload directory - which the
+# installer DELETES after a successful install. A daemon sitting in a
+# deleted directory makes every child process (the influx CLI) print
+# "getcwd() failed: No such file or directory" on every call, and some
+# library calls can fail outright. / is the cwd the cron.reboot entry
+# effectively runs with, so starting from / is consistent with that path.
+chdir( '/' );
+
 # Analysis cadence in seconds. Five minutes like the default interval of
 # the Stats4Lox grabber: the fix corrects every value the grabber wrote, so
 # one observation per grabber interval is all the zero pattern needs. The
