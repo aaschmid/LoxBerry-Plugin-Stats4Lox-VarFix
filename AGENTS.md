@@ -107,6 +107,12 @@ Grafana opens a second curve. Parity rules:
 - `cron/cron.reboot` starts the daemon at boot; `postroot.sh` starts it
   after install/update (stop existing instance first — pkill on the exact
   installed path — or updates create a second daemon).
+  **All daemon entry points must `chdir '/'` on startup**: postroot starts
+  the daemon with whatever CWD the installer had — the installer DELETES
+  that temp directory afterwards, and a daemon sitting in a deleted
+  directory makes every child process print `getcwd() failed` (one per
+  influx call) and can break subtler library calls. `/` is also what
+  cron.reboot effectively runs with, so all three start paths agree.
 - Icons: `icons/` with `icon.svg` + `icon_64/128/256/512.png`, else the
   installer warns and uses defaults.
 

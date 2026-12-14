@@ -58,6 +58,12 @@ Stats4Lox pattern instead:
 - the daemon should check its own inode every cycle and `exec` itself on a
   mismatch: updates replace files without stopping processes, and the old
   code would otherwise run on forever
+- **every daemon entry point must `chdir '/'` at startup**: postroot
+  inherits the installer's CWD — a temp upload directory the installer
+  DELETES afterwards. A daemon sitting in a deleted directory makes every
+  child process print `getcwd() failed` (one per influx call) and can
+  break subtler library calls. `/` matches what cron.reboot effectively
+  runs with, so all start paths agree
 
 `REPLACELBPBINDIR`/`REPLACELBPLOGDIR` placeholders are replaced by the
 installer in all text files.
