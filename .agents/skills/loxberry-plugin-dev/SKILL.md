@@ -129,3 +129,51 @@ needed, including a compile-time `import` in the System stub that installs
 the `$lbp*` path variables into the caller (they must exist when the script
 body compiles), and `@EXPORT` for the LOG* functions. A working set is in
 LoxBerry-Plugin-Stats4Lox-VarFix/.github/workflows/build-release.yml.
+
+## Behavioural testing with the same stubs
+
+`perl -c` proves syntax; real logic is verified by LOADING the module against
+the stub lib and calling its subs with faked externals:
+
+```bash
+# stub lib once, then:
+perl -I/tmp/varfix-stubs -e '
+  use lib "bin/libs";
+  require VarFix;
+  # faked externals: glob assignment, scoped with no warnings:
+  no warnings;
+  local *VarFix::influx_execute = sub { return (undef, "stub error") };
+  my $n = VarFix::fix_affected_blocks( rows => \@rows, log => $log );
+'
+```
+
+Rules learned the hard way:
+
+- `local *Pkg::sub = sub {…}` inside the test script stubs the module's own
+  sub for the duration — cleaner than editing the module.
+- Package lexicals (`my %state`) are invisible from outside; verify their
+  EFFECT via observable behaviour (log lines, return values), not by reading
+  the variable.
+- A fake log object only needs the methods actually called; declare the
+  package BEFORE the first use, and methods fire normally.
+- `use LoxBerry::IO` in the test script when the module calls LoxBerry::IO
+  at runtime — `require VarFix` alone does not pull it.
+
+## Verifying CLI wrappers with a fake binary
+
+To prove how code drives an external CLI (exit codes, arguments, stderr),
+drop a fake into the PATH instead of stubbing the Perl side:
+
+```bash
+mkdir /tmp/vfbin
+printf '#!/bin/sh\nexit 3\n' > /tmp/vfbin/s4linflux   # failing CLI
+chmod 0755 /tmp/vfbin/s4linflux
+PATH=/tmp/vfbin:$PATH perl -I/tmp/varfix-stubs -e '…'
+```
+
+This exercises the REAL `system()` path including `$?` — a glob-stubbed sub
+cannot prove exit-code handling. Caveat: a bare-name `-x $bin` check in the
+code resolves against the current directory, not PATH — run the test from a
+directory that does not contain a same-named file (or from the fake's
+directory, where the bare name also resolves to the fake), and note that the
+live daemon has cwd=/.
